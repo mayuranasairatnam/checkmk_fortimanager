@@ -26,7 +26,7 @@ Graphs record the exported performance metrics at normal Checkmk intervals.
 
 System information uses dedicated services whose OK summaries contain the
 individual API value, such as `CH-FMG-001` or `10000`. Resources are displayed
-in one combined service. Separate hardware/software inventory is not included.
+in one combined service. Hardware/software inventory is available for devices returned by the API; see [inventory](inventory.md).
 
 Historical graphs use Checkmk's normal recording from the start of monitoring.
 Existing FortiManager time series are not imported. The package contains metric

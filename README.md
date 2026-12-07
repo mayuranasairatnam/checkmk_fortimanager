@@ -56,7 +56,7 @@ See [installation](docs/installation.md) for the exact fields and defaults,
 
 | Component | Tested versions |
 | --- | --- |
-| FortiManager | 7.6.7, 7.6.8 |
+| FortiManager | 7.6.7, 7.6.8, 7.6.9 |
 | Checkmk | 2.4, 2.5 |
 
 ## Documentation

@@ -4,6 +4,7 @@ FortiManager HTTPS JSON-RPC collector; no third party HTTP dependencies.
 """
 import argparse
 import json
+import re
 import socket
 import ssl
 import sys
@@ -107,7 +108,7 @@ class Client:
         self.session = None
         self.request_id = 0
 
-    def call(self, url, method='get', data=None, gui=False, require_data=True):
+    def call(self, url, method='get', data=None, gui=False, require_data=True, scope=None):
         """
         Execute and validate a JSON-RPC or GUI proxy request.
 
@@ -117,6 +118,7 @@ class Client:
             data: Payload to process.
             gui: Whether to use the GUI proxy envelope and session cookie.
             require_data: Whether a response without data is an error.
+        scope: Optional FortiManager scope members for a JSON-RPC request.
 
         Output:
             Decoded result data; raises APIError for transport, status or response errors.
@@ -126,6 +128,8 @@ class Client:
         param = {'url': url}
         if data is not None:
             param['data'] = data
+        if scope is not None:
+            param['scope member'] = scope
         # flatui_proxy accepts the GUI's flat envelope, not JSON-RPC params.
         body = {'method': method, **param} if gui else {
             'id': self.request_id, 'method': method, 'params': [param]}
@@ -163,7 +167,11 @@ class Client:
             raise APIError(f'Missing API result for {url}')
         result = results[0]
         status = result.get('status')
-        if not isinstance(status, dict) or isinstance(status.get('code'), bool) or status.get('code') not in (0, '0'):
+        statusless_controller = (status is None and '/_controller/status/' in url
+                                 and result.get('url', '').rstrip('/') == url.rstrip('/')
+                                 and isinstance(result.get('data'), list))
+        if not statusless_controller and (not isinstance(status, dict) or isinstance(status.get('code'), bool)
+                                          or status.get('code') not in (0, '0')):
             # Do not echo arbitrary server messages: they can contain credentials.
             raise APIError(f'API returned a non-success or missing status for {url}')
         if url == '/sys/login/user':
@@ -247,6 +255,136 @@ SYSTEM_KEYS = ('HA Mode', 'Hostname', 'Max Number of Admin Domains',
                'Max Number of Device Groups', 'Platform Type', 'Serial Number', 'Version')
 
 
+
+ACCESS_ENDPOINTS = {
+    'fortiap': 'wireless-controller/wtp',
+    'fortiswitch': 'fsp/managed-switch',
+}
+
+
+def inventory_device(device):
+    """
+    Extract inventory fields and cluster members from a managed device.
+
+    Input:
+        device: Managed-device record returned by FortiManager.
+
+    Output:
+        Dictionary containing selected fields and available cluster members.
+
+    """
+    keys = ('name', 'hostname', 'sn', 'ip', 'platform_str', 'os_ver', 'mr', 'patch', 'build')
+    result = {key: device[key] for key in keys if isinstance(device.get(key), (str, int))}
+    members = device.get('ha_slave')
+    if isinstance(members, list):
+        result['members'] = [{key: member[key] for key in ('name', 'sn', 'role')
+                              if isinstance(member.get(key), str)}
+                             for member in members if isinstance(member, dict)]
+    return result
+
+
+def inventory_access(device, kind):
+    """
+    Extract inventory fields and parent devices from an access-device record.
+
+    Input:
+        device: Access-device configuration returned by FortiManager.
+        kind: Access-device type being collected.
+
+    Output:
+        Dictionary containing selected fields and reported parent device names.
+
+    """
+    keys = ('name', 'hostname', 'sn', 'serial', 'wtp-id', 'switch-id', 'id', 'platform',
+            'platform_str', '_platform-type', 'ip', 'version', 'build')
+    result = {key: device[key] for key in keys if isinstance(device.get(key), (str, int))}
+    scope = device.get('scope member', [])
+    if isinstance(scope, dict):
+        scope = [scope]
+    result['parents'] = [entry['name'] for entry in scope if isinstance(entry, dict)
+                         and isinstance(entry.get('name'), str)] if isinstance(scope, list) else []
+    return result
+
+
+def inventory_status(entry):
+    """
+    Extract allowed device details from a controller status record.
+
+    Input:
+        entry: Controller status response, possibly containing JSON text.
+
+    Output:
+        Dictionary of selected status fields and reported parent device names.
+
+    """
+    data = entry.get('data', {})
+    if isinstance(data, str):
+        try:
+            data = json.loads(data)
+        except ValueError:
+            data = {}
+    if not isinstance(data, dict):
+        data = {}
+    system = data.get('system') if isinstance(data.get('system'), dict) else {}
+    result = {}
+    for target, values in {
+        'sn': (entry.get('sn'), data.get('serial'), data.get('serial_number')),
+        'name': (data.get('name'), data.get('hostname')),
+        'ip': (data.get('local_ip'), data.get('ip_address'), system.get('ip_address'),
+               data.get('connecting_from'), entry.get('connecting_from')),
+        'version': (data.get('sw_version'), data.get('software_version'), data.get('os_version'),
+                    data.get('version'), system.get('sw_version'), entry.get('version')),
+        'platform': (data.get('platform'), data.get('model')),
+        'wtp-id': (data.get('wtp_id'),),
+        'switch-id': (data.get('switch_id'), data.get('switch-id')),
+        'id': (data.get('id'),),
+    }.items():
+        for value in values:
+            if isinstance(value, str) and value and value != '0.0.0.0':
+                result[target] = value
+                break
+    if entry.get('type') == 'fap' and not result.get('platform'):
+        match = re.match(r'^(FP[A-Za-z0-9]+)-v\d', result.get('version', ''))
+        if match:
+            result['platform'] = match.group(1)
+    parent = entry.get('dev')
+    result['parents'] = [parent] if isinstance(parent, str) and parent else []
+    return result
+
+
+def merge_inventory_status(objects, statuses, kind):
+    """
+    Match controller status to configuration records using parent and identifiers.
+
+    Input:
+        objects: Sanitized configuration records for one device type.
+        statuses: Controller status records returned by FortiManager.
+        kind: Device type used to select its configuration identifier.
+
+    Output:
+        Updated configuration records; unmatched status records with serial numbers
+        are included separately.
+
+    """
+    identity_key = {'fortiap': 'wtp-id', 'fortiswitch': 'switch-id'}[kind]
+    for raw in statuses:
+        status = inventory_status(raw)
+        identifiers = {status.get('sn'), status.get(identity_key), status.get('name')} - {None, ''}
+        candidates = []
+        for obj in objects:
+            obj_ids = {obj.get('sn'), obj.get(identity_key), obj.get('name')} - {None, ''}
+            if identifiers & obj_ids and (not status['parents'] or not obj['parents']
+                                          or set(status['parents']) & set(obj['parents'])):
+                candidates.append(obj)
+        if len(candidates) == 1:
+            target = candidates[0]
+            for key, value in status.items():
+                if value and (key == 'sn' or not target.get(key)):
+                    target[key] = value
+        elif status.get('sn'):
+            objects.append(status)
+    return objects
+
 def collect(client, user, password, exclude_adoms=()):
     """
     Collect monitoring data while preserving partial failures and closing the session.
@@ -299,6 +437,39 @@ def collect(client, user, password, exclude_adoms=()):
                 try:
                     devices = list_data(client.call('/dvmdb/adom/' + quote(name, safe='') + '/device'))
                     section['adoms']['data'][name] = {'count': len(devices)}
+                    inventory = section.setdefault('inventory', {})
+                    inventory[name] = {'devices': [inventory_device(device) for device in devices], 'access': {}}
+                    for kind, endpoint in ACCESS_ENDPOINTS.items():
+                        try:
+                            objects = list_data(client.call(
+                                '/pm/config/adom/' + quote(name, safe='') + '/obj/' + endpoint,
+                                scope=[{'name': 'All_FortiGate'}]))
+                            records = [inventory_access(obj, kind) for obj in objects]
+                            inventory[name]['access'][kind] = records
+                            if kind == 'fortiap' and any('_platform-type' in record and not record.get('platform')
+                                                         for record in records):
+                                try:
+                                    platforms = list_data(client.call(
+                                        '/pm/config/adom/' + quote(name, safe='')
+                                        + '/_data/attropts/wireless-controller/wtp-profile/platform/type'))
+                                    names_by_type = {str(item.get('val')): item.get('name') for item in platforms
+                                                     if isinstance(item.get('name'), str)}
+                                    for record in records:
+                                        model = names_by_type.get(str(record.get('_platform-type')))
+                                        if model and not record.get('platform'):
+                                            record['platform'] = model
+                                except APIError as exc:
+                                    inventory[name].setdefault('status_errors', {})['fortiap_model'] = str(exc)
+                            status_type = {'fortiap': 'fap', 'fortiswitch': 'fsw'}[kind]
+                            try:
+                                statuses = list_data(client.call(
+                                    '/pm/config/adom/' + quote(name, safe='') + '/_controller/status/' + status_type,
+                                    scope=[{'name': 'All_FortiGate'}]))
+                                merge_inventory_status(records, statuses, kind)
+                            except APIError as exc:
+                                inventory[name].setdefault('status_errors', {})[kind] = str(exc)
+                        except APIError as exc:
+                            inventory[name]['access'][kind] = {'error': str(exc)}
                 except APIError as exc:
                     section['adoms']['data'][name] = {'error': str(exc)}
                     errors.append(str(exc))

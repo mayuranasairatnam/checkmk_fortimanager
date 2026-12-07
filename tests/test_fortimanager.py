@@ -157,7 +157,8 @@ except ImportError:
             yield Metric(metric_name, value)
 
     api = types.ModuleType('cmk.agent_based.v2')
-    for name, value in {'AgentSection': Record, 'CheckPlugin': Record, 'Metric': Metric,
+    for name, value in {'AgentSection': Record, 'CheckPlugin': Record, 'InventoryPlugin': Record,
+                        'Attributes': Record, 'TableRow': Record, 'Metric': Metric,
                         'Result': Result, 'Service': Record, 'State': State,
                         'check_levels': check_levels, 'render': types.SimpleNamespace(
                             percent=lambda v: f'{v:.1f}%', bytes=lambda v: f'{v} B')}.items():
@@ -174,6 +175,7 @@ sys.path.insert(0, str(ROOT))
 from cmk_addons.plugins.fortimanager.lib import common  # noqa: E402 - Install Checkmk API doubles first.
 from cmk_addons.plugins.fortimanager.agent_based import (  # noqa: E402 - Install Checkmk API doubles first.
     fortimanager as legacy_checks,
+    fortimanager_inventory as inventory_checks,
     fortimanager_api as api_checks,
     fortimanager_system as system_checks,
     fortimanager_license as license_checks,
@@ -290,6 +292,8 @@ class FakeClient:
             if isinstance(failure, str):
                 raise agent.APIError(failure)
             return failure
+        if url.startswith('/pm/config/adom/'):
+            return []
         return copy.deepcopy({
             '/sys/status': SYSTEM, '/gui/sys/license': LICENSE,
             '/gui/sys/resource/realtime': RESOURCES,
@@ -610,12 +614,12 @@ class TransportTests(unittest.TestCase):
                 '/dvmdb/adom/root/device': [],
             }
             return io.BytesIO(json.dumps({'result': [{'status': {'code': 0},
-                'data': payloads[url]}]}).encode())
+                'data': payloads.get(url, [])}]}).encode())
 
         client.opener = types.SimpleNamespace(open=respond)
         data = agent.collect(client, None, None)
         self.assertEqual(data['api']['errors'], [])
-        self.assertEqual(len(self.requests), 3)
+        self.assertEqual(len(self.requests), 7)
         self.assertIn('disabled', data['license'])
         self.assertIn('disabled', data['resources'])
         self.assertEqual([service.item for service in system_checks.discover_system(data)],
@@ -1396,3 +1400,109 @@ class GraphTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class InventoryTests(unittest.TestCase):
+    def test_inventory_keeps_adom_parent_and_distinct_serials(self):
+        client = FakeClient({
+            '/dvmdb/adom': [{'name': 'root'}],
+            '/dvmdb/adom/root/device': [{'name': 'gate', 'sn': 'FG1', 'ip': '192.0.2.1',
+                                         'os_ver': '7.6', 'patch': 4,
+                                         'ha_slave': [{'name': 'secondary', 'sn': 'FG2'}]}],
+            '/pm/config/adom/root/obj/wireless-controller/wtp': [
+                {'name': 'ap', 'wtp-id': 'AP1', 'scope member': [{'name': 'gate', 'vdom': 'root'}],
+                 'password': 'must-not-leak'}],
+            '/pm/config/adom/root/obj/fsp/managed-switch': [
+                {'name': 'switch', 'switch-id': 'SW1', 'scope member': [{'name': 'gate'}]}],
+        })
+        section_data = section(client)
+        self.assertNotIn('must-not-leak', json.dumps(section_data))
+        rows = list(inventory_checks.inventory_fortimanager(section_data))
+        self.assertEqual(rows[0].path[-2:], ['root', 'gate'])
+        self.assertEqual(rows[0].inventory_attributes['version'], '7.6.4')
+        self.assertEqual({row.path[-1] for row in rows[1:]},
+                         {'cluster_members', 'fortiap', 'fortiswitch'})
+        self.assertTrue(all(row.path[-2] == 'gate' for row in rows[1:]))
+        self.assertFalse(any('extension-controller' in call[0] or '/status/fex' in call[0]
+                             for call in client.calls if isinstance(call, tuple)))
+
+    def test_missing_scope_is_unassigned_and_failed_query_is_preserved(self):
+        client = FakeClient({
+            '/dvmdb/adom': [{'name': 'root'}], '/dvmdb/adom/root/device': [],
+            '/pm/config/adom/root/obj/wireless-controller/wtp': [{'wtp-id': 'AP1'}],
+            '/pm/config/adom/root/obj/fsp/managed-switch': 'denied',
+        })
+        data = section(client)
+        self.assertEqual(data['inventory']['root']['access']['fortiswitch'], {'error': 'denied'})
+        rows = list(inventory_checks.inventory_fortimanager(data))
+        self.assertEqual(rows[0].path[-2:], ['unassigned', 'fortiap'])
+
+
+class InventoryStatusTests(unittest.TestCase):
+    def test_switch_identifier_is_not_serial_and_status_enriches(self):
+        records = [agent.inventory_access({'switch-id': 'CH-SWI-001', 'platform': 'FortiSwitch-148F-POE',
+                                           'scope member': [{'name': 'gate'}]}, 'fortiswitch')]
+        agent.merge_inventory_status(records, [{'sn': 'S148REAL00000001', 'dev': 'gate',
+            'data': json.dumps({'switch_id': 'CH-SWI-001', 'name': 'CH-SWI-001',
+                                'ip_address': '192.0.2.5', 'version': '7.4.5'})}], 'fortiswitch')
+        self.assertEqual(len(records), 1)
+        rows = list(inventory_checks.inventory_fortimanager(
+            {'inventory': {'root': {'devices': [], 'access': {'fortiswitch': records}}}}))
+        self.assertEqual(rows[0].inventory_columns['serial_number'], 'S148REAL00000001')
+        self.assertEqual(rows[0].key_columns['name'], 'CH-SWI-001')
+        self.assertEqual(rows[0].inventory_columns['ip_address'], '192.0.2.5')
+        self.assertEqual(rows[0].inventory_columns['version'], '7.4.5')
+
+    def test_switch_without_serial_never_labels_name_as_serial(self):
+        item = agent.inventory_access({'switch-id': 'CH-SWI-001'}, 'fortiswitch')
+        rows = list(inventory_checks.inventory_fortimanager(
+            {'inventory': {'root': {'devices': [], 'access': {'fortiswitch': [item]}}}}))
+        self.assertEqual(rows[0].key_columns['name'], 'CH-SWI-001')
+        self.assertNotIn('serial_number', rows[0].inventory_columns)
+
+
+
+class InventoryModelTests(unittest.TestCase):
+    def test_fortiap_platform_type_uses_fortimanager_lookup(self):
+        client = FakeClient({
+            '/dvmdb/adom': [{'name': 'root'}], '/dvmdb/adom/root/device': [],
+            '/pm/config/adom/root/obj/wireless-controller/wtp': [
+                {'name': 'ap', 'wtp-id': 'AP1', '_platform-type': 67}],
+            '/pm/config/adom/root/_data/attropts/wireless-controller/wtp-profile/platform/type': [
+                {'name': '433F', 'val': 67}],
+        })
+        data = section(client)
+        rows = list(inventory_checks.inventory_fortimanager(data))
+        self.assertEqual(rows[0].inventory_columns['model'], '433F')
+        self.assertNotIn('device_id', rows[0].key_columns)
+
+
+class ObservedControllerStatusTests(unittest.TestCase):
+    def test_switch_status_fields(self):
+        status = {'type': 'fsw', 'sn': 'S148EXAMPLE', 'dev': 'gate',
+                  'connecting_from': '192.0.2.20', 'version': 'S148FP-v8.0.1-build069',
+                  'data': json.dumps({'switch-id': 'switch', 'serial': 'S148EXAMPLE',
+                                      'os_version': 'S148FP-v8.0.1-build069',
+                                      'connecting_from': '192.0.2.20'})}
+        data = agent.inventory_status(status)
+        self.assertEqual(data['ip'], '192.0.2.20')
+        self.assertEqual(data['version'], 'S148FP-v8.0.1-build069')
+        self.assertEqual(data['switch-id'], 'switch')
+
+    def test_fortiap_status_fields(self):
+        status = {'type': 'fap', 'sn': 'FP231EXAMPLE', 'dev': 'gate',
+                  'data': json.dumps({'wtp_id': 'FP231EXAMPLE', 'name': 'ap',
+                                      'software_version': 'FP231F-v7.6.5-build1105',
+                                      'connecting_from': '192.0.2.10'})}
+        data = agent.inventory_status(status)
+        self.assertEqual(data['ip'], '192.0.2.10')
+        self.assertEqual(data['version'], 'FP231F-v7.6.5-build1105')
+        self.assertEqual(data['platform'], 'FP231F')
+
+    def test_statusless_response_is_limited_to_matching_controller_url(self):
+        client = agent.Client('example.org', api_token='token')
+        client.opener = types.SimpleNamespace(open=lambda request, timeout: io.BytesIO(json.dumps(
+            {'result': [{'url': '/pm/config/adom/root/_controller/status/fsw', 'data': []}]}).encode()))
+        self.assertEqual(client.call('/pm/config/adom/root/_controller/status/fsw'), [])
+        with self.assertRaises(agent.APIError):
+            client.call('/sys/status')
