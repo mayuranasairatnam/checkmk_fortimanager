@@ -259,6 +259,7 @@ SYSTEM_KEYS = ('HA Mode', 'Hostname', 'Max Number of Admin Domains',
 ACCESS_ENDPOINTS = {
     'fortiap': 'wireless-controller/wtp',
     'fortiswitch': 'fsp/managed-switch',
+    'fortiextender': 'extension-controller/extender',
 }
 
 
@@ -273,7 +274,7 @@ def inventory_device(device):
         Dictionary containing selected fields and available cluster members.
 
     """
-    keys = ('name', 'hostname', 'sn', 'ip', 'platform_str', 'os_ver', 'mr', 'patch', 'build')
+    keys = ('name', 'sn', 'ip', 'platform_str', 'os_ver', 'mr', 'patch', 'build')
     result = {key: device[key] for key in keys if isinstance(device.get(key), (str, int))}
     members = device.get('ha_slave')
     if isinstance(members, list):
@@ -303,7 +304,42 @@ def inventory_access(device, kind):
         scope = [scope]
     result['parents'] = [entry['name'] for entry in scope if isinstance(entry, dict)
                          and isinstance(entry.get('name'), str)] if isinstance(scope, list) else []
+    if kind == 'fortiextender':
+        if isinstance(device.get('ext-name'), str):
+            result['ext-name'] = device['ext-name']
+        version = fortiextender_version(device.get('version'))
+        if version:
+            result['version'] = version
+        else:
+            result.pop('version', None)
     return result
+
+
+def fortiextender_version(value):
+    """
+    Extract the FortiExtender firmware from a controller version value.
+
+    Input:
+        value: Firmware string, version dictionary, or JSON-encoded version dictionary.
+
+    Output:
+        FortiExtender firmware string, or None if no usable version is present.
+
+    """
+    if isinstance(value, str):
+        value = value.strip()
+        if value.startswith('{'):
+            try:
+                value = json.loads(value)
+            except ValueError:
+                return None
+    if isinstance(value, dict):
+        value = value.get('fex')
+    if isinstance(value, str):
+        value = value.strip()
+        if value.casefold() not in ('', 'unknow', 'unknown', 'n/a'):
+            return value
+    return None
 
 
 def inventory_status(entry):
@@ -347,6 +383,18 @@ def inventory_status(entry):
         match = re.match(r'^(FP[A-Za-z0-9]+)-v\d', result.get('version', ''))
         if match:
             result['platform'] = match.group(1)
+    if entry.get('type') == 'fex':
+        result.pop('version', None)
+        for candidate in (entry.get('version'), system.get('sw_version'),
+                          system.get('software_version'), data.get('software_version')):
+            version = fortiextender_version(candidate)
+            if version:
+                result['version'] = version
+                break
+        if not result.get('platform'):
+            model = system.get('model')
+            if isinstance(model, str) and model:
+                result['platform'] = model
     parent = entry.get('dev')
     result['parents'] = [parent] if isinstance(parent, str) and parent else []
     return result
@@ -366,7 +414,7 @@ def merge_inventory_status(objects, statuses, kind):
         are included separately.
 
     """
-    identity_key = {'fortiap': 'wtp-id', 'fortiswitch': 'switch-id'}[kind]
+    identity_key = {'fortiap': 'wtp-id', 'fortiswitch': 'switch-id', 'fortiextender': 'id'}[kind]
     for raw in statuses:
         status = inventory_status(raw)
         identifiers = {status.get('sn'), status.get(identity_key), status.get('name')} - {None, ''}
@@ -379,11 +427,62 @@ def merge_inventory_status(objects, statuses, kind):
         if len(candidates) == 1:
             target = candidates[0]
             for key, value in status.items():
-                if value and (key == 'sn' or not target.get(key)):
+                if value and (key == 'sn' or (kind == 'fortiextender' and key == 'version') or not target.get(key)):
                     target[key] = value
         elif status.get('sn'):
             objects.append(status)
     return objects
+
+
+def apply_platform_catalog(client, inventory):
+    """
+    Resolve access-device model names using the FortiManager GUI catalog.
+
+    Input:
+        client: Authenticated FortiManager API client.
+        inventory: Inventory records grouped by ADOM and access-device type.
+
+    Output:
+        None. Updates matching FortiAP and FortiExtender records in place.
+
+    """
+    devices = {'FortiAP': [], 'FortiExtender': []}
+    for adom in inventory.values():
+        for kind, family in (('fortiap', 'FortiAP'), ('fortiextender', 'FortiExtender')):
+            records = adom['access'].get(kind)
+            if isinstance(records, list):
+                devices[family].extend(records)
+    if not any(devices.values()):
+        return
+    try:
+        catalog = list_data(client.call('/gui/device/platforms', gui=True))
+    except APIError:
+        return
+    for group in catalog:
+        records = devices.get(group.get('name'))
+        platforms = group.get('platforms')
+        if not records or not isinstance(platforms, list):
+            continue
+        models = {}
+        for platform in platforms:
+            if not isinstance(platform, dict):
+                continue
+            model = platform.get('platform_str')
+            if not isinstance(model, str) or not model:
+                continue
+            for key in ('abbrev', 'fdsid'):
+                code = platform.get(key)
+                if isinstance(code, str) and code:
+                    models[code] = model
+        prefixes = sorted(models, key=len, reverse=True)
+        for record in records:
+            code = record.get('platform')
+            serial = str(record.get('sn') or record.get('serial')
+                         or record.get('id') or record.get('wtp-id') or '')
+            model = models.get(code) or next((models[p] for p in prefixes if serial.startswith(p)), None)
+            if model:
+                record['platform'] = model
+
 
 def collect(client, user, password, exclude_adoms=()):
     """
@@ -460,7 +559,7 @@ def collect(client, user, password, exclude_adoms=()):
                                             record['platform'] = model
                                 except APIError as exc:
                                     inventory[name].setdefault('status_errors', {})['fortiap_model'] = str(exc)
-                            status_type = {'fortiap': 'fap', 'fortiswitch': 'fsw'}[kind]
+                            status_type = {'fortiap': 'fap', 'fortiswitch': 'fsw', 'fortiextender': 'fex'}[kind]
                             try:
                                 statuses = list_data(client.call(
                                     '/pm/config/adom/' + quote(name, safe='') + '/_controller/status/' + status_type,
@@ -476,6 +575,8 @@ def collect(client, user, password, exclude_adoms=()):
         except APIError as exc:
             section['adoms'] = {'error': str(exc)}
             errors.append(str(exc))
+        if not token_mode:
+            apply_platform_catalog(client, section.get('inventory', {}))
     except APIError as exc:
         message = 'Authentication failed: ' + str(exc)
         errors.append(message)

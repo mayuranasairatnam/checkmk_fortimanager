@@ -297,6 +297,7 @@ class FakeClient:
         return copy.deepcopy({
             '/sys/status': SYSTEM, '/gui/sys/license': LICENSE,
             '/gui/sys/resource/realtime': RESOURCES,
+            '/gui/device/platforms': [],
             '/dvmdb/adom': [{'name': 'empty'}, {'name': 'production / 7.4'}],
             '/dvmdb/adom/empty/device': [],
             '/dvmdb/adom/production%20%2F%207.4/device': [{'name': 'fgt1'}],
@@ -619,7 +620,7 @@ class TransportTests(unittest.TestCase):
         client.opener = types.SimpleNamespace(open=respond)
         data = agent.collect(client, None, None)
         self.assertEqual(data['api']['errors'], [])
-        self.assertEqual(len(self.requests), 7)
+        self.assertEqual(len(self.requests), 9)
         self.assertIn('disabled', data['license'])
         self.assertIn('disabled', data['resources'])
         self.assertEqual([service.item for service in system_checks.discover_system(data)],
@@ -1423,8 +1424,61 @@ class InventoryTests(unittest.TestCase):
         self.assertEqual({row.path[-1] for row in rows[1:]},
                          {'cluster_members', 'fortiap', 'fortiswitch'})
         self.assertTrue(all(row.path[-2] == 'gate' for row in rows[1:]))
-        self.assertFalse(any('extension-controller' in call[0] or '/status/fex' in call[0]
-                             for call in client.calls if isinstance(call, tuple)))
+    def test_fortiextender_uses_alias_and_decodes_controller_firmware(self):
+        client = FakeClient({
+            '/dvmdb/adom': [{'name': 'root'}],
+            '/dvmdb/adom/root/device': [{'name': 'gate', 'hostname': 'gate'}],
+            '/pm/config/adom/root/obj/extension-controller/extender': [
+                {'name': 'FX001', 'ext-name': 'branch-fex', 'id': 'FXE11FEXAMPLE1', 'build': 567,
+                 'scope member': [{'name': 'gate', 'vdom': 'root'}]},
+                {'name': 'FX002', 'id': 'FEX456', 'scope member': [{'name': 'gate'}]},
+                {'name': 'FX003', 'id': 'FEX789', 'scope member': [{'name': 'gate'}]},
+            ],
+            '/pm/config/adom/root/_controller/status/fex': [
+                {'type': 'fex', 'sn': 'FXE11FEXAMPLE1', 'dev': 'gate',
+                 'data': '{"system":{"ip_address":"192.0.2.3"}}',
+                 'version': '{"fex":"FXTE11F-v7.6.7-build567","fem":"FEM-22.2.2"}'},
+                {'type': 'fex', 'sn': 'FEX456', 'dev': 'gate',
+                 'version': '{"fex":"unknow","fem":"unknow"}',
+                 'data': '{"system":{"sw_version":"FXTE11F-v7.6.6-build500"}}'},
+                {'type': 'fex', 'sn': 'FEX789', 'dev': 'gate',
+                 'version': '{"fex":"unknow","fem":"unknow"}'},
+            ],
+        })
+        rows = list(inventory_checks.inventory_fortimanager(section(client)))
+        self.assertEqual(rows[0].inventory_attributes, {'name': 'gate'})
+        self.assertEqual(rows[1].path[-2:], ['gate', 'fortiextender'])
+        self.assertEqual(rows[1].key_columns, {'name': 'branch-fex'})
+        self.assertEqual(rows[1].inventory_columns, {
+            'ip_address': '192.0.2.3', 'model': 'FortiExtender-101F-EA',
+            'serial_number': 'FXE11FEXAMPLE1', 'version': 'FXTE11F-v7.6.7-build567',
+        })
+        self.assertEqual(rows[2].key_columns, {'name': 'FX002'})
+        self.assertEqual(rows[2].inventory_columns['version'], 'FXTE11F-v7.6.6-build500')
+        self.assertNotIn('model', rows[2].inventory_columns)
+        self.assertNotIn('version', rows[3].inventory_columns)
+
+    def test_inventory_uses_gui_platform_catalog(self):
+        client = FakeClient({
+            '/dvmdb/adom': [{'name': 'root'}],
+            '/dvmdb/adom/root/device': [{'name': 'gate'}],
+            '/pm/config/adom/root/obj/extension-controller/extender': [
+                {'name': 'fex', 'id': 'FXA11FEXAMPLE1'}],
+            '/pm/config/adom/root/obj/wireless-controller/wtp': [
+                {'name': 'ap', 'wtp-id': 'F231FLEXAMPLE1'}],
+            '/gui/device/platforms': [
+                {'name': 'FortiExtender', 'platforms': [
+                    {'abbrev': 'FXA11F', 'platform_str': 'FortiExtender-101F-AM'}]},
+                {'name': 'FortiAP', 'platforms': [
+                    {'abbrev': 'F231F', 'platform_str': 'FortiAP-231F'},
+                    {'abbrev': 'F231FL', 'platform_str': 'FortiAP-231FL'}]},
+            ],
+        })
+        rows = list(inventory_checks.inventory_fortimanager(section(client)))
+        self.assertEqual({row.path[-1]: row.inventory_columns['model'] for row in rows[1:]}, {
+            'fortiap': 'FortiAP-231FL', 'fortiextender': 'FortiExtender-101F-AM',
+        })
+        self.assertEqual(client.calls.count(('/gui/device/platforms', {'gui': True})), 1)
 
     def test_missing_scope_is_unassigned_and_failed_query_is_preserved(self):
         client = FakeClient({
@@ -1473,7 +1527,7 @@ class InventoryModelTests(unittest.TestCase):
         })
         data = section(client)
         rows = list(inventory_checks.inventory_fortimanager(data))
-        self.assertEqual(rows[0].inventory_columns['model'], '433F')
+        self.assertEqual(rows[0].inventory_columns['model'], 'FortiAP-433F')
         self.assertNotIn('device_id', rows[0].key_columns)
 
 
@@ -1498,6 +1552,9 @@ class ObservedControllerStatusTests(unittest.TestCase):
         self.assertEqual(data['ip'], '192.0.2.10')
         self.assertEqual(data['version'], 'FP231F-v7.6.5-build1105')
         self.assertEqual(data['platform'], 'FP231F')
+        rows = list(inventory_checks.inventory_fortimanager(
+            {'inventory': {'root': {'access': {'fortiap': [data]}}}}))
+        self.assertEqual(rows[0].inventory_columns['model'], 'FortiAP-231F')
 
     def test_statusless_response_is_limited_to_matching_controller_url(self):
         client = agent.Client('example.org', api_token='token')

@@ -13,7 +13,7 @@ import tarfile
 
 ROOT = Path(__file__).resolve().parent
 NAME = 'check_fortimanager'
-VERSION = '1.0.1'
+VERSION = '1.0.2'
 
 
 def package_version(value):
