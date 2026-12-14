@@ -1,10 +1,12 @@
 # Services, metrics and thresholds
 
-[← README](../README.md) · [Installation](installation.md) · [Authentication](authentication.md) · [Monitoring](monitoring.md) · [Development](development.md)
+[← README](../README.md) · [Installation](installation.md) · [Authentication](authentication.md) · [Development](development.md)
+
+## Deployment and feature support
 
 The service and metric descriptions below cover the full **Admin user** scope.
 **API user** collects only system information, ADOM device counts and API status.
-See the [service comparison](../README.md#admin-user-vs-api-user).
+See the [service comparison](../README.md#authentication-methods).
 
 ## Monitoring scope and services
 
@@ -42,8 +44,6 @@ definitions, combined and individual graphs, and a license perfometer.
 | FortiManager resources: disk | 80 / 90% |
 | FortiManager support expiration | Below 30 / 14 days |
 
-### Device license calculation
-
 The collector reads `/gui/sys/license` through the GUI proxy. The
 **FortiManager Device License** check maps its fields as follows:
 
@@ -65,11 +65,6 @@ Exceeded license capacity and expired support always cause CRIT. Zero capacity
 prevents percentage calculation: the result is CRIT with devices in use,
 otherwise UNKNOWN. Negative free capacity during overuse is retained.
 
-The **FortiManager resources** rule defines the unit of `memory_used` and
-`memory_total`: **KiB** by default, with bytes or MiB as alternatives. Verify
-that assumption against the firmware or GUI. Exported memory metrics are always
-bytes. CPU, disk and memory percentages come from the corresponding API fields.
-
 Support uses `licenses.FMWR`, falling back to `licenses.FCEM` if FMWR is absent.
 Valid statuses are `valid`, `active`, `licensed` and `ok`, ignoring case.
 `expired`, `invalid`, `unlicensed` and `disabled` cause CRIT. Other values are
@@ -79,10 +74,25 @@ Expiry dates are extracted from `txt` in these formats: `YYYY-MM-DD`,
 `YYYY/MM/DD`, `DD-Mon-YYYY` or `Mon DD, YYYY`. Unsupported dates produce UNKNOWN.
 Remaining days use the Checkmk server's UTC calendar date.
 
+## Metric units
+
+Device and ADOM metrics are counts. Support lifetime is measured in days.
+
+The **FortiManager resources** rule defines the unit of `memory_used` and
+`memory_total`: **KiB** by default, with bytes or MiB as alternatives. Verify
+that assumption against the firmware or GUI. Exported memory metrics are always
+bytes. CPU, disk and memory percentages come from the corresponding API fields.
+
+## Graphs
+
+Graphs cover license counts and utilization, ADOM device counts, managed-device
+types, resources and memory.
+
+## Troubleshooting
+
+If a device-count service is missing, verify ADOM access and exclusions. A valid empty list produces zero devices. A failed query produces UNKNOWN.
+
 If `dev_num_count.fex_cnt` is absent, Managed Devices reports
 **not reported by API** without inventing a FortiExtender measurement. A present
 but invalid value remains UNKNOWN. The combined Managed Devices graph treats
 the FortiExtender metric as optional.
-
-Graphs cover license counts and utilization, ADOM device counts, managed-device
-types, resources and memory.

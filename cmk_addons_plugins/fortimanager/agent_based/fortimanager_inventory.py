@@ -55,7 +55,9 @@ def inventory_fortimanager(section):
             if not name:
                 continue
             path = base + [name]
-            yield Attributes(path=path, inventory_attributes=fields(device))
+            values = fields(device)
+            values.pop('hostname', None)
+            yield Attributes(path=path, inventory_attributes=values)
             for member in device.get('members', []):
                 serial = member.get('sn')
                 if serial:
@@ -64,24 +66,37 @@ def inventory_fortimanager(section):
         for kind, entries in data.get('access', {}).items():
             if not isinstance(entries, list):
                 continue
-            serial_key = {'fortiap': 'wtp-id', 'fortiswitch': 'switch-id'}.get(kind)
+            serial_key = {'fortiap': 'wtp-id', 'fortiswitch': 'switch-id', 'fortiextender': 'id'}.get(kind)
             if not serial_key:
                 continue
             for entry in entries:
                 serial = entry.get('sn') or entry.get('serial')
-                if not serial and kind == 'fortiap':
-                    serial = entry.get('wtp-id')
+                if not serial and kind in ('fortiap', 'fortiextender'):
+                    serial = entry.get(serial_key)
                 identity = entry.get(serial_key) or serial
                 if not identity:
                     continue
                 values = fields(entry, serial_key)
                 row_name = values.pop('name', None) or str(identity)
+                if kind == 'fortiextender':
+                    row_name = entry.get('ext-name') or row_name
                 if serial:
                     values['serial_number'] = str(serial)
                 else:
                     values.pop('serial_number', None)
                 if 'platform' in entry:
                     values['model'] = str(entry['platform'])
+                model = values.get('model')
+                if kind == 'fortiap' and model and not model.casefold().startswith('fortiap-'):
+                    if model.startswith('FP') and model[2:3].isdigit():
+                        model = model[2:]
+                    values['model'] = f'FortiAP-{model}'
+                if kind == 'fortiextender':
+                    # Fortinet's FXE11F hardware code identifies the FEX-101F-EA.
+                    if str(serial).startswith('FXE11F') and model in (None, 'E11F', 'FortiExtender-E11F'):
+                        values['model'] = 'FortiExtender-101F-EA'
+                    values = {key: values[key] for key in ('ip_address', 'model', 'serial_number', 'version')
+                              if key in values}
                 for parent in set(entry.get('parents') or ['unassigned']):
                     yield TableRow(path=base + [parent, kind], key_columns={'name': row_name},
                                    inventory_columns=values)

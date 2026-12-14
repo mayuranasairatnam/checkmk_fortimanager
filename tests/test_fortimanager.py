@@ -3,6 +3,12 @@ Offline regression tests. Small API doubles are used when Checkmk is absent.
 
 Transport, collector and check behavior are tested; doubles do not prove that
 Checkmk can load the package. Run discovery on the target site as documented.
+
+Input:
+    The plug-in sources and simulated dependencies used by the test cases.
+
+Output:
+    Offline test cases available to unittest discovery and direct execution.
 """
 import ast
 import copy
@@ -14,7 +20,6 @@ import io
 import json
 from pathlib import Path
 import sys
-import tarfile
 import types
 import unittest
 from unittest.mock import patch
@@ -22,19 +27,18 @@ from urllib.error import HTTPError, URLError
 
 ROOT = Path(__file__).resolve().parents[1]
 FAMILY = ROOT / 'cmk_addons_plugins' / 'fortimanager'
+AGENT = FAMILY / 'libexec' / 'agent_fortimanager'
 
 
 def load(name, path):
     """
-    Load a Python module from a source file, including extensionless agents.
+    Load a Python module or extensionless special agent from its source path.
 
     Input:
-        name: Name assigned to the object being created.
-        path: Path to the Python source file.
+        A module name and path to a Python source file or agent executable.
 
     Output:
-        Imported module object after executing its source.
-
+        The loaded module.
     """
     loader = importlib.machinery.SourceFileLoader(name, str(path))
     spec = importlib.util.spec_from_loader(name, loader)
@@ -55,7 +59,6 @@ except ImportError:
 
         Output:
             State instance.
-
         """
         OK = 0
         WARN = 1
@@ -71,7 +74,6 @@ except ImportError:
 
         Output:
             Record instance.
-
         """
         def __init__(self, **kwargs):
             """
@@ -82,7 +84,6 @@ except ImportError:
 
             Output:
                 None; initializes instance attributes for subsequent operations.
-
             """
             self.__dict__.update(kwargs)
 
@@ -97,7 +98,6 @@ except ImportError:
 
         Output:
             Metric instance.
-
         """
         def __init__(self, name, value, **kwargs):
             """
@@ -110,7 +110,6 @@ except ImportError:
 
             Output:
                 None; initializes instance attributes for subsequent operations.
-
             """
             super().__init__(name=name, value=value, **kwargs)
 
@@ -123,7 +122,6 @@ except ImportError:
 
         Output:
             Result instance.
-
         """
         pass
 
@@ -142,7 +140,6 @@ except ImportError:
 
         Output:
             Yields a Result and, when requested, a Metric for the supplied value.
-
         """
         state = State.OK
         for levels, lower in ((levels_upper, False), (levels_lower, True)):
@@ -167,7 +164,7 @@ except ImportError:
         sys.modules[name] = types.ModuleType(name)
     sys.modules['cmk.agent_based.v2'] = api
 
-agent = load('fmg_agent', FAMILY / 'libexec' / 'agent_fortimanager')
+agent = load('fmg_agent', AGENT)
 check_types = importlib.import_module('cmk.agent_based.v2')
 
 # Resolve the plugin namespace through the same import link used during development.
@@ -195,7 +192,6 @@ CHECK_MODULES = (
     support_checks,
     resources_checks,
 )
-builder = load('fmg_build', ROOT / 'build_mkp.py')
 
 
 LICENSE = {'current_num_dev': 8, 'max_num_dev': 10,
@@ -226,7 +222,6 @@ class FakeClient:
 
     Output:
         FakeClient instance.
-
     """
     def __init__(self, failures=None):
         """
@@ -237,7 +232,6 @@ class FakeClient:
 
         Output:
             None; initializes instance attributes for subsequent operations.
-
         """
         self.failures = failures or {}
         self.calls = []
@@ -253,7 +247,6 @@ class FakeClient:
 
         Output:
             None; updates fixture authentication state or raises the configured error.
-
         """
         self.calls.append('login')
         if 'login' in self.failures:
@@ -268,7 +261,6 @@ class FakeClient:
 
         Output:
             None; updates fixture logout state or raises the configured error.
-
         """
         self.logged_out = True
         if 'logout' in self.failures:
@@ -284,7 +276,6 @@ class FakeClient:
 
         Output:
             Deep copy of the fixture response, or raises the configured API error.
-
         """
         self.calls.append((url, kwargs))
         if url in self.failures:
@@ -297,6 +288,7 @@ class FakeClient:
         return copy.deepcopy({
             '/sys/status': SYSTEM, '/gui/sys/license': LICENSE,
             '/gui/sys/resource/realtime': RESOURCES,
+            '/gui/device/platforms': [],
             '/dvmdb/adom': [{'name': 'empty'}, {'name': 'production / 7.4'}],
             '/dvmdb/adom/empty/device': [],
             '/dvmdb/adom/production%20%2F%207.4/device': [{'name': 'fgt1'}],
@@ -312,7 +304,6 @@ def section(client=None):
 
     Output:
         Collected section mapping for use by the check tests.
-
     """
     return agent.collect(client or FakeClient(), 'test-user', 'test-password')
 
@@ -326,7 +317,6 @@ def metrics(results):
 
     Output:
         Mapping of metric names to their measured values.
-
     """
     return {r.name: r.value for r in results if isinstance(r, check_types.Metric)}
 
@@ -340,7 +330,6 @@ def states(results):
 
     Output:
         List of states from Result objects.
-
     """
     return [r.state for r in results if isinstance(r, check_types.Result)]
 
@@ -354,7 +343,6 @@ class CollectorTests(unittest.TestCase):
 
     Output:
         CollectorTests instance.
-
     """
     def test_excluded_adoms_are_not_queried_or_discovered(self):
         """
@@ -365,7 +353,6 @@ class CollectorTests(unittest.TestCase):
 
         Output:
             None; assertions verify query scope, discovery and explicit exclusion metadata.
-
         """
         overrides = {
             '/dvmdb/adom': [{'name': 'FortiWeb'}, {'name': 'root'}, {'name': 'test'}],
@@ -399,7 +386,6 @@ class CollectorTests(unittest.TestCase):
 
         Output:
             None; assertions verify exact exclusion names reach the collector.
-
         """
         with patch.object(agent, 'Client', return_value=FakeClient()), \
                 patch.object(agent, 'collect', return_value={}) as collect, \
@@ -420,7 +406,6 @@ class CollectorTests(unittest.TestCase):
 
         Output:
             None; assertions fail if the expected behavior is not met.
-
         """
         client = FakeClient()
         data = section(client)
@@ -438,7 +423,6 @@ class CollectorTests(unittest.TestCase):
 
         Output:
             None; assertions fail if the expected behavior is not met.
-
         """
         client = FakeClient({'login': 'denied'})
         data = section(client)
@@ -458,7 +442,6 @@ class CollectorTests(unittest.TestCase):
 
         Output:
             None; assertions fail if the expected behavior is not met.
-
         """
         data = section(FakeClient({'/dvmdb/adom/empty/device': 'timeout'}))
         self.assertEqual([s.item for s in adoms_checks.discover_adoms(data)], ['empty', 'production / 7.4'])
@@ -475,11 +458,19 @@ class CollectorTests(unittest.TestCase):
 
         Output:
             None; assertions fail if the expected behavior is not met.
-
         """
         self.assertEqual(metrics(list(adoms_checks.check_adoms('empty', section()))), {'devices': 0})
 
     def test_gui_service_discovery_preserves_admin_errors(self):
+        """
+        Keep GUI services discoverable when an administrator query fails.
+
+        Input:
+            A failed GUI query in administrator mode.
+
+        Output:
+            GUI services remain discoverable for error reporting.
+        """
         for data in (section(), section(FakeClient({'login': 'denied'})),
                      section(FakeClient({'/gui/sys/license': 'HTTP 400',
                                          '/gui/sys/resource/realtime': 'HTTP 400'}))):
@@ -497,7 +488,6 @@ class CollectorTests(unittest.TestCase):
 
         Output:
             None; assertions fail if the expected behavior is not met.
-
         """
         data = section(FakeClient({'/gui/sys/license': 'HTTP 403'}))
         self.assertEqual(data['resources']['data'], RESOURCES)
@@ -512,7 +502,6 @@ class CollectorTests(unittest.TestCase):
 
         Output:
             None; assertions fail if the expected behavior is not met.
-
         """
         data = section(FakeClient({'/dvmdb/adom': 'API error'}))
         self.assertEqual(list(adoms_checks.discover_adoms(data)), [])
@@ -528,7 +517,6 @@ class CollectorTests(unittest.TestCase):
 
         Output:
             None; assertions fail if the expected behavior is not met.
-
         """
         data = section(FakeClient({'/dvmdb/adom': {}, 'logout': 'timeout'}))
         self.assertIn('error', data['adoms'])
@@ -543,7 +531,6 @@ class CollectorTests(unittest.TestCase):
 
         Output:
             None; assertions fail if the expected behavior is not met.
-
         """
         original = section()
         self.assertEqual(api_checks.parse_fortimanager([[json.dumps(original)]]), original)
@@ -559,7 +546,6 @@ class TransportTests(unittest.TestCase):
 
     Output:
         TransportTests instance.
-
     """
     def client(self, payload):
         """
@@ -570,7 +556,6 @@ class TransportTests(unittest.TestCase):
 
         Output:
             API client configured with a mock opener.
-
         """
         client = agent.Client('fortimanager.example')
         self.requests = []
@@ -585,7 +570,6 @@ class TransportTests(unittest.TestCase):
 
             Output:
                 Context manager or response double used by the mocked opener.
-
             """
             self.requests.append(request)
             if isinstance(payload, Exception):
@@ -596,10 +580,28 @@ class TransportTests(unittest.TestCase):
         return client
 
     def test_token_collection_skips_login_logout_and_authenticates_all_requests(self):
+        """
+        Verify bearer authentication on every request without session login or logout.
+
+        Input:
+            A token client and simulated JSON-RPC requests.
+
+        Output:
+            Every request carries the token without session login or logout.
+        """
         client = self.client({})
         client.api_token = 'test-api-token'
 
         def respond(request, timeout):
+            """
+            Validate the outgoing bearer request and return a simulated JSON-RPC response.
+
+            Input:
+                An outbound request and timeout.
+
+            Output:
+                A simulated JSON-RPC response after verifying authentication headers.
+            """
             self.requests.append(request)
             self.assertEqual(request.get_header('Authorization'), 'Bearer test-api-token')
             self.assertIsNone(request.get_header('Cookie'))
@@ -619,7 +621,7 @@ class TransportTests(unittest.TestCase):
         client.opener = types.SimpleNamespace(open=respond)
         data = agent.collect(client, None, None)
         self.assertEqual(data['api']['errors'], [])
-        self.assertEqual(len(self.requests), 7)
+        self.assertEqual(len(self.requests), 9)
         self.assertIn('disabled', data['license'])
         self.assertIn('disabled', data['resources'])
         self.assertEqual([service.item for service in system_checks.discover_system(data)],
@@ -633,12 +635,30 @@ class TransportTests(unittest.TestCase):
         self.assertIsNone(client.session)
 
     def test_invalid_tokens_are_rejected_without_echoing_secret(self):
+        """
+        Check that invalid token diagnostics omit the supplied secret.
+
+        Input:
+            Malformed bearer tokens.
+
+        Output:
+            Validation fails without revealing the token.
+        """
         for token in ('', 'secret\r\nInjected: value', 'secret token', 'secreté'):
             with self.subTest(token=token), self.assertRaises(agent.APIError) as error:
                 agent.Client('fortimanager.example', api_token=token)
             self.assertNotIn('secret', str(error.exception))
 
     def test_token_cli_reads_secret_from_stdin_without_username(self):
+        """
+        Read a token from standard input without requiring a username.
+
+        Input:
+            A token supplied on standard input without a username.
+
+        Output:
+            The agent accepts token authentication.
+        """
         client = self.client({'result': [{'status': {'code': -11, 'message': 'secret'}}]})
         client.api_token = 'test-api-token'
         with patch.object(agent, 'Client', return_value=client) as constructor, \
@@ -659,7 +679,6 @@ class TransportTests(unittest.TestCase):
 
         Output:
             None; assertions fail if the expected behavior is not met.
-
         """
         client = self.client({'session': 'session-test', 'result': [{'status': {'code': 0}, 'data': {}}]})
         client.login('test-user', 'test-password')
@@ -685,7 +704,6 @@ class TransportTests(unittest.TestCase):
 
         Output:
             None; assertions fail if the expected behavior is not met.
-
         """
         client = agent.Client('fortimanager.example')
 
@@ -699,7 +717,6 @@ class TransportTests(unittest.TestCase):
 
             Output:
                 Context manager or response double used by the mocked opener.
-
             """
             body = json.loads(request.data)
             if request.full_url.endswith('/jsonrpc'):
@@ -725,7 +742,6 @@ class TransportTests(unittest.TestCase):
 
         Output:
             None; assertions fail if the expected behavior is not met.
-
         """
         for payload in ({}, {'result': [{'status': {'code': -11, 'message': 'sensitive'}}]},
                         {'result': [{'data': []}]}, {'result': [{'status': {'code': 0}, 'data': None}]}):
@@ -742,7 +758,6 @@ class TransportTests(unittest.TestCase):
 
         Output:
             None; assertions fail if the expected behavior is not met.
-
         """
         for exception in (HTTPError('https://host', 401, 'secret', {}, None),
                           URLError('secret'), TimeoutError('secret')):
@@ -759,7 +774,6 @@ class TransportTests(unittest.TestCase):
 
         Output:
             None; assertions fail if the expected behavior is not met.
-
         """
         with self.assertRaises(agent.APIError):
             self.client({'result': [{'status': {'code': 0}}]}).login('u', 'p')
@@ -773,7 +787,6 @@ class TransportTests(unittest.TestCase):
 
         Output:
             None; assertions fail if the expected behavior is not met.
-
         """
         self.assertEqual(agent.Client('::1').base, 'https://[::1]:443')
         with self.assertRaises(agent.APIError):
@@ -789,7 +802,6 @@ class CheckTests(unittest.TestCase):
 
     Output:
         CheckTests instance.
-
     """
     def test_license_levels_and_counts(self):
         """
@@ -800,7 +812,6 @@ class CheckTests(unittest.TestCase):
 
         Output:
             None; assertions fail if the expected behavior is not met.
-
         """
         result = list(license_checks.check_license({'levels': ('fixed', (80, 90))}, section()))
         self.assertEqual(metrics(result), {'used_devices': 8, 'licensed_devices': 10,
@@ -820,7 +831,6 @@ class CheckTests(unittest.TestCase):
 
         Output:
             None; assertions fail if the expected behavior is not met.
-
         """
         for maximum in (0, None, -1):
             data = section()
@@ -837,7 +847,6 @@ class CheckTests(unittest.TestCase):
 
         Output:
             None; assertions fail if the expected behavior is not met.
-
         """
         for value in (True, None, 'nan', 'inf', 'unexpected', []):
             self.assertIsNone(common.number(value))
@@ -853,7 +862,6 @@ class CheckTests(unittest.TestCase):
 
         Output:
             None; assertions fail if the expected behavior is not met.
-
         """
         data = section()
         del data['license']['data']['dev_num_count']['fap_cnt']
@@ -870,7 +878,6 @@ class CheckTests(unittest.TestCase):
 
         Output:
             None; assertions fail if the expected behavior is not met.
-
         """
         params = copy.deepcopy(resources_checks.check_plugin_fortimanager_resources.check_default_parameters)
         result = list(resources_checks.check_resources(params, section()))
@@ -892,7 +899,6 @@ class CheckTests(unittest.TestCase):
 
         Output:
             None; assertions fail if the expected behavior is not met.
-
         """
         self.assertEqual(support_checks.expiry_date('Registered 2020-01-01, expires on 2030-12-31').isoformat(), '2030-12-31')
         for text in ('Expiry: 2030/12/31', '31-Dec-2030', 'Dec 31, 2030'):
@@ -917,7 +923,6 @@ class CheckTests(unittest.TestCase):
 
         Output:
             None; assertions fail if the expected behavior is not met.
-
         """
         data = section()
         del data['system']['data']['Hostname']
@@ -933,7 +938,6 @@ class CheckTests(unittest.TestCase):
 
         Output:
             None; assertions fail if the expected behavior is not met.
-
         """
         data = section()
         self.assertEqual([s.item for s in system_checks.discover_system(data)], list(system_checks.SYSTEM_FIELDS))
@@ -955,7 +959,6 @@ class CheckTests(unittest.TestCase):
 
         Output:
             None; assertions fail if the expected behavior is not met.
-
         """
         data = section(FakeClient({'/gui/sys/license': LICENSE_76}))
         result = list(license_checks.check_license({'levels': ('fixed', (80, 90))}, data))
@@ -979,7 +982,6 @@ class CheckTests(unittest.TestCase):
 
         Output:
             None; assertions fail if the expected behavior is not met.
-
         """
         data = section(FakeClient({'/gui/sys/license': LICENSE_76}))
         data['license']['data']['licenses']['FMWR'] = {'status': 'expired', 'txt': 'Expires 2020-01-01'}
@@ -989,16 +991,15 @@ class CheckTests(unittest.TestCase):
         self.assertIn(check_types.State.UNKNOWN, states(list(managed_checks.check_managed(data))))
 
 
-class PackageTests(unittest.TestCase):
+class IntegrationTests(unittest.TestCase):
     """
-    Regression tests for Package.
+    Check rule migration, agent arguments and plug-in registration.
 
     Input:
         Test method selected by the unittest runner.
 
     Output:
-        PackageTests instance.
-
+        IntegrationTests instance.
     """
     def test_rule_migration_removes_address_and_ca_overrides(self):
         """
@@ -1009,7 +1010,6 @@ class PackageTests(unittest.TestCase):
 
         Output:
             None; assertions verify migration, input preservation and form fields.
-
         """
         tree = ast.parse((FAMILY / 'rulesets' / 'special_agent.py').read_text())
         functions = [node for node in tree.body if isinstance(node, ast.FunctionDef)]
@@ -1050,7 +1050,6 @@ class PackageTests(unittest.TestCase):
 
         Output:
             None; assertions verify API command arguments and secret identity.
-
         """
         api = types.ModuleType('cmk.server_side_calls.v1')
         api.Secret = type('Secret', (), {})
@@ -1084,6 +1083,15 @@ class PackageTests(unittest.TestCase):
                                   if value == '--exclude-adom'], ['FortiWeb', 'rootp'])
 
     def test_token_command_preserves_secret_reference_and_omits_password_login(self):
+        """
+        Keep the token reference intact and omit password login arguments.
+
+        Input:
+            A token rule containing a secret reference.
+
+        Output:
+            The command retains the reference and omits password arguments.
+        """
         api = types.ModuleType('cmk.server_side_calls.v1')
         api.Secret = type('Secret', (), {})
         api.SpecialAgentCommand = lambda **kwargs: types.SimpleNamespace(**kwargs)
@@ -1120,7 +1128,6 @@ class PackageTests(unittest.TestCase):
 
         Output:
             None; assertions verify the requested defaults and migration behavior.
-
         """
         from dataclasses import make_dataclass
 
@@ -1186,7 +1193,6 @@ class PackageTests(unittest.TestCase):
 
         Output:
             None; assertions fail for missing, duplicate or misplaced registrations.
-
         """
         expected = {
             'fortimanager_api', 'fortimanager_system', 'fortimanager_license',
@@ -1222,7 +1228,6 @@ class PackageTests(unittest.TestCase):
 
         Output:
             None; assertions verify parser, callback and plugin object identity.
-
         """
         program = compile(
             'from cmk_addons.plugins.fortimanager.agent_based.fortimanager import '
@@ -1248,7 +1253,6 @@ class PackageTests(unittest.TestCase):
 
         Output:
             None; assertions fail for broken exports or duplicate registrations.
-
         """
         for module in (*CHECK_MODULES, common):
             if module is legacy_checks:
@@ -1266,42 +1270,6 @@ class PackageTests(unittest.TestCase):
         with self.assertRaises(AttributeError):
             getattr(legacy_checks, 'unknown_legacy_attribute')
 
-    def test_manifest_matches_archive_and_agent_executable(self):
-        """
-        Verify manifest matches archive and agent executable.
-
-        Input:
-            Test fixtures and mocks defined by this test case.
-
-        Output:
-            None; assertions fail if the expected behavior is not met.
-
-        """
-        path = builder.build()
-        with tarfile.open(path, 'r:gz') as archive:
-            metadata = json.load(archive.extractfile('info.json'))
-            self.assertEqual(metadata['version'], builder.VERSION)
-            self.assertEqual(metadata['version.min_required'], '2.4.0')
-            self.assertEqual(metadata['version.usable_until'], '2.5.99')
-            self.assertEqual(metadata['name'], 'check_fortimanager')
-            self.assertEqual(metadata['title'], 'FortiManager')
-            self.assertEqual(metadata['author'], 'Mayuran Asairatnam')
-            self.assertEqual(metadata, ast.literal_eval(archive.extractfile('info').read().decode()))
-            with tarfile.open(fileobj=io.BytesIO(archive.extractfile('cmk_addons_plugins.tar').read())) as inner:
-                self.assertEqual(inner.getnames(), metadata['files']['cmk_addons_plugins'])
-                self.assertEqual(metadata['num_files'], len(inner.getnames()))
-                expected_modules = {
-                    'fortimanager/agent_based/' + Path(module.__file__).name
-                    for module in CHECK_MODULES
-                } | {'fortimanager/lib/common.py'}
-                self.assertTrue(expected_modules.issubset(inner.getnames()))
-                self.assertIn('fortimanager/agent_based/fortimanager.py', inner.getnames())
-                self.assertEqual(inner.getmember('fortimanager/libexec/agent_fortimanager').mode, 0o755)
-                self.assertFalse(any('__pycache__' in name for name in inner.getnames()))
-        first = path.read_bytes()
-        builder.build()
-        self.assertEqual(first, path.read_bytes())
-
 
 class GraphTests(unittest.TestCase):
     """
@@ -1315,7 +1283,6 @@ class GraphTests(unittest.TestCase):
 
     Output:
         GraphTests instance.
-
     """
     def graphs(self, family=FAMILY):
         """
@@ -1326,7 +1293,6 @@ class GraphTests(unittest.TestCase):
 
         Output:
             Graph declarations extracted without importing the Checkmk graphing API.
-
         """
         tree = ast.parse((family / 'graphing' / (family.name + '.py')).read_text())
         graphs = {}
@@ -1352,7 +1318,6 @@ class GraphTests(unittest.TestCase):
 
         Output:
             None; assertions fail if the expected behavior is not met.
-
         """
         graphs = self.graphs()
         metric_tree = ast.parse((FAMILY / 'graphing' / (FAMILY.name + '.py')).read_text())
@@ -1382,7 +1347,6 @@ class GraphTests(unittest.TestCase):
 
         Output:
             None; assertions fail if the expected behavior is not met.
-
         """
         names = {'Graph': set(), 'Metric': set(), 'Perfometer': set()}
         paths = [FAMILY / 'graphing' / 'fortimanager.py']
@@ -1398,12 +1362,26 @@ class GraphTests(unittest.TestCase):
                     names[node.func.id].add(name)
 
 
-if __name__ == '__main__':
-    unittest.main()
-
-
 class InventoryTests(unittest.TestCase):
+    """
+    Verify inventory hierarchy and device identity across ADOMs.
+
+    Input:
+        The test method selected by the unittest runner.
+
+    Output:
+        An InventoryTests instance for the selected test.
+    """
     def test_inventory_keeps_adom_parent_and_distinct_serials(self):
+        """
+        Keep devices with different serial numbers distinct under their parent ADOM.
+
+        Input:
+            ADOM device records with distinct serial numbers and cluster members.
+
+        Output:
+            Inventory preserves parent associations and device identities.
+        """
         client = FakeClient({
             '/dvmdb/adom': [{'name': 'root'}],
             '/dvmdb/adom/root/device': [{'name': 'gate', 'sn': 'FG1', 'ip': '192.0.2.1',
@@ -1423,10 +1401,90 @@ class InventoryTests(unittest.TestCase):
         self.assertEqual({row.path[-1] for row in rows[1:]},
                          {'cluster_members', 'fortiap', 'fortiswitch'})
         self.assertTrue(all(row.path[-2] == 'gate' for row in rows[1:]))
-        self.assertFalse(any('extension-controller' in call[0] or '/status/fex' in call[0]
-                             for call in client.calls if isinstance(call, tuple)))
+    def test_fortiextender_uses_alias_and_decodes_controller_firmware(self):
+        """
+        Verify the FortiExtender alias and decoded controller firmware version.
+
+        Input:
+            Extender aliases and encoded controller firmware records.
+
+        Output:
+            Inventory selects the alias and decodes available extender firmware.
+        """
+        client = FakeClient({
+            '/dvmdb/adom': [{'name': 'root'}],
+            '/dvmdb/adom/root/device': [{'name': 'gate', 'hostname': 'gate'}],
+            '/pm/config/adom/root/obj/extension-controller/extender': [
+                {'name': 'FX001', 'ext-name': 'branch-fex', 'id': 'FXE11FEXAMPLE1', 'build': 567,
+                 'scope member': [{'name': 'gate', 'vdom': 'root'}]},
+                {'name': 'FX002', 'id': 'FEX456', 'scope member': [{'name': 'gate'}]},
+                {'name': 'FX003', 'id': 'FEX789', 'scope member': [{'name': 'gate'}]},
+            ],
+            '/pm/config/adom/root/_controller/status/fex': [
+                {'type': 'fex', 'sn': 'FXE11FEXAMPLE1', 'dev': 'gate',
+                 'data': '{"system":{"ip_address":"192.0.2.3"}}',
+                 'version': '{"fex":"FXTE11F-v7.6.7-build567","fem":"FEM-22.2.2"}'},
+                {'type': 'fex', 'sn': 'FEX456', 'dev': 'gate',
+                 'version': '{"fex":"unknow","fem":"unknow"}',
+                 'data': '{"system":{"sw_version":"FXTE11F-v7.6.6-build500"}}'},
+                {'type': 'fex', 'sn': 'FEX789', 'dev': 'gate',
+                 'version': '{"fex":"unknow","fem":"unknow"}'},
+            ],
+        })
+        rows = list(inventory_checks.inventory_fortimanager(section(client)))
+        self.assertEqual(rows[0].inventory_attributes, {'name': 'gate'})
+        self.assertEqual(rows[1].path[-2:], ['gate', 'fortiextender'])
+        self.assertEqual(rows[1].key_columns, {'name': 'branch-fex'})
+        self.assertEqual(rows[1].inventory_columns, {
+            'ip_address': '192.0.2.3', 'model': 'FortiExtender-101F-EA',
+            'serial_number': 'FXE11FEXAMPLE1', 'version': 'FXTE11F-v7.6.7-build567',
+        })
+        self.assertEqual(rows[2].key_columns, {'name': 'FX002'})
+        self.assertEqual(rows[2].inventory_columns['version'], 'FXTE11F-v7.6.6-build500')
+        self.assertNotIn('model', rows[2].inventory_columns)
+        self.assertNotIn('version', rows[3].inventory_columns)
+
+    def test_inventory_uses_gui_platform_catalog(self):
+        """
+        Resolve inventory platform names using the GUI catalog.
+
+        Input:
+            Device records and a GUI platform catalog.
+
+        Output:
+            Inventory resolves the corresponding model names.
+        """
+        client = FakeClient({
+            '/dvmdb/adom': [{'name': 'root'}],
+            '/dvmdb/adom/root/device': [{'name': 'gate'}],
+            '/pm/config/adom/root/obj/extension-controller/extender': [
+                {'name': 'fex', 'id': 'FXA11FEXAMPLE1'}],
+            '/pm/config/adom/root/obj/wireless-controller/wtp': [
+                {'name': 'ap', 'wtp-id': 'F231FLEXAMPLE1'}],
+            '/gui/device/platforms': [
+                {'name': 'FortiExtender', 'platforms': [
+                    {'abbrev': 'FXA11F', 'platform_str': 'FortiExtender-101F-AM'}]},
+                {'name': 'FortiAP', 'platforms': [
+                    {'abbrev': 'F231F', 'platform_str': 'FortiAP-231F'},
+                    {'abbrev': 'F231FL', 'platform_str': 'FortiAP-231FL'}]},
+            ],
+        })
+        rows = list(inventory_checks.inventory_fortimanager(section(client)))
+        self.assertEqual({row.path[-1]: row.inventory_columns['model'] for row in rows[1:]}, {
+            'fortiap': 'FortiAP-231FL', 'fortiextender': 'FortiExtender-101F-AM',
+        })
+        self.assertEqual(client.calls.count(('/gui/device/platforms', {'gui': True})), 1)
 
     def test_missing_scope_is_unassigned_and_failed_query_is_preserved(self):
+        """
+        Distinguish an unassigned scope from a failed inventory query.
+
+        Input:
+            Missing scope information and failed inventory requests.
+
+        Output:
+            Unassigned devices remain distinguishable from query errors.
+        """
         client = FakeClient({
             '/dvmdb/adom': [{'name': 'root'}], '/dvmdb/adom/root/device': [],
             '/pm/config/adom/root/obj/wireless-controller/wtp': [{'wtp-id': 'AP1'}],
@@ -1439,7 +1497,25 @@ class InventoryTests(unittest.TestCase):
 
 
 class InventoryStatusTests(unittest.TestCase):
+    """
+    Check how controller status augments switch inventory.
+
+    Input:
+        The test method selected by the unittest runner.
+
+    Output:
+        An InventoryStatusTests instance for the selected test.
+    """
     def test_switch_identifier_is_not_serial_and_status_enriches(self):
+        """
+        Use controller status to enrich the switch record without treating its ID as a serial.
+
+        Input:
+            Switch configuration and controller status records.
+
+        Output:
+            Status enriches inventory without treating the switch ID as a serial.
+        """
         records = [agent.inventory_access({'switch-id': 'CH-SWI-001', 'platform': 'FortiSwitch-148F-POE',
                                            'scope member': [{'name': 'gate'}]}, 'fortiswitch')]
         agent.merge_inventory_status(records, [{'sn': 'S148REAL00000001', 'dev': 'gate',
@@ -1454,6 +1530,15 @@ class InventoryStatusTests(unittest.TestCase):
         self.assertEqual(rows[0].inventory_columns['version'], '7.4.5')
 
     def test_switch_without_serial_never_labels_name_as_serial(self):
+        """
+        Leave the serial number absent when only the switch name is known.
+
+        Input:
+            A switch with a name but no serial number.
+
+        Output:
+            The inventory omits the serial number.
+        """
         item = agent.inventory_access({'switch-id': 'CH-SWI-001'}, 'fortiswitch')
         rows = list(inventory_checks.inventory_fortimanager(
             {'inventory': {'root': {'devices': [], 'access': {'fortiswitch': [item]}}}}))
@@ -1463,7 +1548,25 @@ class InventoryStatusTests(unittest.TestCase):
 
 
 class InventoryModelTests(unittest.TestCase):
+    """
+    Verify model names resolved from the FortiManager platform catalog.
+
+    Input:
+        The test method selected by the unittest runner.
+
+    Output:
+        An InventoryModelTests instance for the selected test.
+    """
     def test_fortiap_platform_type_uses_fortimanager_lookup(self):
+        """
+        Resolve the FortiAP model through the FortiManager platform lookup.
+
+        Input:
+            An access point platform type and its FortiManager lookup table.
+
+        Output:
+            The inventory displays the resolved FortiAP model.
+        """
         client = FakeClient({
             '/dvmdb/adom': [{'name': 'root'}], '/dvmdb/adom/root/device': [],
             '/pm/config/adom/root/obj/wireless-controller/wtp': [
@@ -1473,12 +1576,30 @@ class InventoryModelTests(unittest.TestCase):
         })
         data = section(client)
         rows = list(inventory_checks.inventory_fortimanager(data))
-        self.assertEqual(rows[0].inventory_columns['model'], '433F')
+        self.assertEqual(rows[0].inventory_columns['model'], 'FortiAP-433F')
         self.assertNotIn('device_id', rows[0].key_columns)
 
 
 class ObservedControllerStatusTests(unittest.TestCase):
+    """
+    Check the controller response formats observed for switches and access points.
+
+    Input:
+        The test method selected by the unittest runner.
+
+    Output:
+        An ObservedControllerStatusTests instance for the selected test.
+    """
     def test_switch_status_fields(self):
+        """
+        Map switch controller status fields to the inventory record.
+
+        Input:
+            A switch controller status payload.
+
+        Output:
+            The parser extracts the expected switch fields.
+        """
         status = {'type': 'fsw', 'sn': 'S148EXAMPLE', 'dev': 'gate',
                   'connecting_from': '192.0.2.20', 'version': 'S148FP-v8.0.1-build069',
                   'data': json.dumps({'switch-id': 'switch', 'serial': 'S148EXAMPLE',
@@ -1490,6 +1611,15 @@ class ObservedControllerStatusTests(unittest.TestCase):
         self.assertEqual(data['switch-id'], 'switch')
 
     def test_fortiap_status_fields(self):
+        """
+        Map access point controller status fields to the inventory record.
+
+        Input:
+            An access point controller status payload.
+
+        Output:
+            The parser extracts the expected access point fields.
+        """
         status = {'type': 'fap', 'sn': 'FP231EXAMPLE', 'dev': 'gate',
                   'data': json.dumps({'wtp_id': 'FP231EXAMPLE', 'name': 'ap',
                                       'software_version': 'FP231F-v7.6.5-build1105',
@@ -1498,11 +1628,27 @@ class ObservedControllerStatusTests(unittest.TestCase):
         self.assertEqual(data['ip'], '192.0.2.10')
         self.assertEqual(data['version'], 'FP231F-v7.6.5-build1105')
         self.assertEqual(data['platform'], 'FP231F')
+        rows = list(inventory_checks.inventory_fortimanager(
+            {'inventory': {'root': {'access': {'fortiap': [data]}}}}))
+        self.assertEqual(rows[0].inventory_columns['model'], 'FortiAP-231F')
 
     def test_statusless_response_is_limited_to_matching_controller_url(self):
+        """
+        Accept a response without status only for the matching controller URL.
+
+        Input:
+            Statusless responses for matching and unrelated controller URLs.
+
+        Output:
+            Only the matching controller URL accepts the response.
+        """
         client = agent.Client('example.org', api_token='token')
         client.opener = types.SimpleNamespace(open=lambda request, timeout: io.BytesIO(json.dumps(
             {'result': [{'url': '/pm/config/adom/root/_controller/status/fsw', 'data': []}]}).encode()))
         self.assertEqual(client.call('/pm/config/adom/root/_controller/status/fsw'), [])
         with self.assertRaises(agent.APIError):
             client.call('/sys/status')
+
+
+if __name__ == '__main__':
+    unittest.main()

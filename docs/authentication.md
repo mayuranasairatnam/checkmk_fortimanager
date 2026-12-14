@@ -1,8 +1,6 @@
 # Authentication and API access
 
-[← README](../README.md) · [Installation](installation.md) · [Authentication](authentication.md) · [Monitoring](monitoring.md) · [Development](development.md)
-
-For supported services, see the [Admin user / API user comparison](../README.md#admin-user-vs-api-user).
+[← README](../README.md) · [Installation](installation.md) · [Monitoring](monitoring.md) · [Development](development.md)
 
 ## Required account and permissions
 
@@ -11,7 +9,9 @@ ADOM. The required admin profile depends on the FortiManager version and GUI
 endpoints. Restricted profiles may deny GUI proxy access, which is reported
 as an error.
 
-### Authentication methods
+For supported services, see the [Admin user / API user comparison](../README.md#authentication-methods).
+
+## Authentication methods
 
 The **Authentication method** option offers:
 
@@ -48,7 +48,10 @@ and choose **Remove vanished services** to remove those four services. Until
 removed, previously monitored services report that GUI endpoints are unavailable
 with API token authentication.
 
-### Admin user login and session lifecycle
+## Connection and authentication
+
+The agent uses HTTPS on port 443 by default, with a 30-second timeout per
+request. The host address must match the server certificate.
 
 Configure the dedicated account's username and password in the **FortiManager**
 rule with **Admin user** selected. In this mode, the collector authenticates
@@ -79,7 +82,7 @@ requests logout in its `finally` block, and `Client.logout()` clears the local
 session even if the logout request fails. A failed login stops data collection
 and appears in the API service and affected monitoring services.
 
-### API endpoints
+## API endpoints
 
 The agent uses these endpoints:
 
@@ -127,7 +130,11 @@ values are not replaced with fabricated zeros.
   explicitly disabled.
 - Redirects are not followed. Environment proxies are ignored.
 
-### ADOM device counts and partial results
+## Troubleshooting
+
+If GUI services disappear, check the selected authentication method.
+For missing ADOM counts, verify the account's ADOM access and the rule's
+exclusion list before changing thresholds.
 
 - A valid empty ADOM device list produces `devices=0`. A query failure produces
   UNKNOWN without a `devices` metric.

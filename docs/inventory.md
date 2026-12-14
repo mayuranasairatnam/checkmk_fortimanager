@@ -2,34 +2,56 @@
 
 [← README](../README.md) · [Installation](installation.md) · [Authentication](authentication.md) · [Monitoring](monitoring.md)
 
-The HW/SW inventory shows FortiManager devices under **Software > Applications > Fortimanager**, grouped by ADOM and FortiGate. FortiAPs, FortiSwitches and cluster members appear beneath their associated device when FortiManager provides the necessary information. Access devices without a reported parent appear under **Unassigned**.
+The HW/SW inventory shows FortiManager devices under **Software > Applications > Fortimanager**, grouped by ADOM and FortiGate. FortiAPs, FortiSwitches, FortiExtenders and cluster members appear beneath their associated device when FortiManager provides the necessary information. Access devices without a reported parent appear under **Unassigned**.
 
 ## Setup
 
 1. Enable HW/SW inventory for the FortiManager host in Checkmk.
-2. Give the API account read access to the ADOMs and device configuration to be inventoried.
+2. Give the API account read access to the ADOMs, device configuration and controller status to be inventoried.
 3. Run the inventory and open the host's inventory tree.
 
 ADOMs excluded in the special agent rule are also excluded from the inventory. Increase the data source timeout if collection takes longer than the configured limit.
 
 ## Inventory data
 
-The agent collects the ADOM device list, configuration objects and cached controller status. Available fields depend on the device and the API response. FortiAP and FortiSwitch fields include:
+The agent collects the ADOM device list, configuration objects and cached controller status. Available fields depend on the device and the API response.
+| Inventory field | FortiAP | FortiSwitch | FortiExtender |
+| --- | --- | --- | --- |
+| Name | `name` or `wtp-id` | `name` or `switch-id` | `ext-name` (alias), then `name` or `id` |
+| IP address | Configuration or controller status | Configuration or controller status | Configuration or controller status, including `system.ip_address` |
+| Firmware version | Configuration or controller software version | Configuration or controller OS version | Controller firmware for `fex`, with software and configuration fallbacks |
+| Serial number | `sn`, `serial` or `wtp-id` | `sn` or `serial` | `sn`, `serial` or `id` |
+| Model | Platform lookup, configuration or firmware identifier | Configuration or controller platform | Platform catalog, configuration or controller model |
 
-| Inventory field | FortiAP source | FortiSwitch source |
-| --- | --- | --- |
-| Name | `name` | `name` or `switch-id` |
-| IP address | `local_ip`, `ip_address` or `connecting_from` | `local_ip`, `ip_address` or `connecting_from` |
-| Firmware version | `software_version` or `version` | `os_version` or `version` |
-| Serial number | `sn` or `wtp-id` | `sn` or `serial` |
-| Model | Configuration, platform lookup or firmware platform identifier | Configuration `platform` |
+For FortiExtender, the row key is the displayed name. The remaining columns
+are IP address, model, serial number and firmware version when available.
+For example, an extender with alias `branch-fex` and parent `gate` appears
+under **gate → FortiExtender** as **branch-fex**.
 
-The agent keeps only selected inventory fields in its output.
+When the controller returns both `fex` and `fem` versions, the inventory uses
+the extender firmware from `fex`. If unavailable, the agent checks the
+controller's software version fields and retains a valid configuration
+version if needed. It omits the version when no usable value exists.
+For serial numbers starting with `FXE11F`, a missing model or the generic
+`E11F` or `FortiExtender-E11F` label maps to `FortiExtender-101F-EA`.
 
 ## Collection and troubleshooting
 
-The agent makes up to four additional read-only requests per ADOM for access-device configuration and status, plus a FortiAP platform lookup when needed. FortiManager caches controller status, so it may not reflect the current device state.
+In addition to the device list, the agent makes up to six read-only requests
+per monitored ADOM for configuration and cached controller status, two per
+device type. FortiAP may require one additional platform lookup per ADOM.
+In **Admin user** mode, the agent can also query the GUI platform catalog
+once per run for FortiAP and FortiExtender model names.
 
-If a device or field is missing, check the API account's permissions and the data returned for its ADOM. Configuration, status and model-lookup errors are recorded in the agent output. Also check device associations and pagination in the target environment.
+If a FortiExtender is missing, check read access to both paths for its ADOM.
 
-The field mapping is covered by offline tests using FortiManager responses. The complete plugin and inventory presentation have not yet been verified on a live Checkmk site.
+- Configuration: `/pm/config/adom/<ADOM>/obj/extension-controller/extender`
+- Controller status: `/pm/config/adom/<ADOM>/_controller/status/fex`
+
+Check the configuration's `scope member` and the controller's `dev` field
+if a device appears under **Unassigned**. Compare the device identifiers
+when status fields are missing. Controller data can be stale. Check the
+agent output for configuration and status errors. A failed GUI catalog
+lookup leaves the other model sources available.
+
+The field mapping is covered by offline tests using FortiManager responses.

@@ -1,0 +1,25 @@
+{
+  "name": "check_fortimanager",
+  "title": "FortiManager",
+  "files": {
+    "cmk_addons_plugins": [
+      "fortimanager/LICENSE",
+      "fortimanager/agent_based/fortimanager.py",
+      "fortimanager/agent_based/fortimanager_adoms.py",
+      "fortimanager/agent_based/fortimanager_api.py",
+      "fortimanager/agent_based/fortimanager_inventory.py",
+      "fortimanager/agent_based/fortimanager_license.py",
+      "fortimanager/agent_based/fortimanager_managed.py",
+      "fortimanager/agent_based/fortimanager_resources.py",
+      "fortimanager/agent_based/fortimanager_support.py",
+      "fortimanager/agent_based/fortimanager_system.py",
+      "fortimanager/graphing/fortimanager.py",
+      "fortimanager/lib/common.py",
+      "fortimanager/libexec/agent_fortimanager",
+      "fortimanager/rulesets/check_parameters.py",
+      "fortimanager/rulesets/special_agent.py",
+      "fortimanager/server_side_calls/fortimanager.py"
+    ]
+  },
+  "executable": "fortimanager/libexec/agent_fortimanager"
+}

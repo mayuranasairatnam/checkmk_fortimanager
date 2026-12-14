@@ -34,9 +34,12 @@ call starts the collector, and the collector fetches API data using the selected
 authentication method. Admin user mode logs in and out; API user mode uses a token. It then emits the JSON agent section. The parser validates that section;
 the individual checks discover services and produce states and metrics.
 
-From the project directory:
+Run these commands from the project root using Python 3.12 to match CI.
+Create a virtual environment once and activate it in each new shell.
 
 ```sh
+python3 -m venv .venv
+. .venv/bin/activate
 python3 -B -m unittest discover -s tests -v
 python3 -B build_mkp.py
 ```
@@ -56,25 +59,6 @@ endpoints, memory units and account permissions must match the target appliance.
 Package construction requires no external dependencies and excludes tests
 and Python caches.
 
-## CI and releases
-
-GitHub Actions runs the offline tests and builds the MKP for pull requests and
-pushes to `main`. After successful checks on `main`, CI creates a Git tag and
-GitHub Release with the matching MKP attached. The first release is `v1.0.0`
-with `check_fortimanager-1.0.0.mkp`; subsequent releases increment the highest
-stable version tag's patch number (`v1.0.1`, `v1.0.2`, ...). Rerunning a release
-for an already tagged commit reuses its version and replaces the release asset.
-The release job uses the automatic `GITHUB_TOKEN` with `contents: write`.
-
-Download installable packages from the repository's
-[GitHub Releases](https://github.com/mayuranasairatnam/checkmk_fortimanager/releases).
-Generated MKPs are ignored by Git. Local builds default to `1.0.2`; to build a
-specific release version, run:
-
-```sh
-python3 -B build_mkp.py --version 1.0.2
-```
-
 For a standalone API test, the agent can read its password from stdin:
 
 ```sh
@@ -92,16 +76,51 @@ python3 cmk_addons_plugins/fortimanager/libexec/agent_fortimanager \
 Supply the secret through stdin for terminal tests. Use the Checkmk rule
 for production operation.
 
-## References
+The package test compares the built MKP with `tests/expected_package.json`.
+When adding, renaming or removing packaged files, review the file list and
+update the expected paths and executable in the same change.
 
-- [Checkmk special agents](https://docs.checkmk.com/latest/en/devel_special_agents.html)
-- [Server-side Calls API](https://docs.checkmk.com/plugin-api/latest/cmk.server_side_calls/)
-- [Rulesets API](https://docs.checkmk.com/plugin-api/latest/cmk.rulesets/v1.form_specs.html)
-- [Graphing API v1](https://docs.checkmk.com/plugin-api/master/cmk.graphing/v1.graphs.html)
+To check reproducibility, compare the default build above with a second build
+using the same sources and Python environment. A silent `cmp` with exit code 0
+means the files are identical.
+
+```sh
+first=$(mktemp) &&
+  cp check_fortimanager-1.0.2.mkp "$first" &&
+  python3 -B build_mkp.py &&
+  cmp "$first" check_fortimanager-1.0.2.mkp &&
+  rm "$first"
+```
+
+## CI and releases
+
+`.github/workflows/ci.yml` runs on pull requests and pushes to `main`.
+Changes limited to Markdown files (`**/*.md`) and documentation paths
+(`**/docs/**`) skip the workflow. CI runs lint checks and offline tests,
+then builds the MKP.
+
+Only a successful push build on `main` triggers publication of the versioned
+MKP as a GitHub Release asset. `.github/scripts/release_version.py` reuses
+the highest stable `vMAJOR.MINOR.PATCH` tag on the current commit.
+Otherwise it increments the highest stable tag's patch number or starts at
+`v1.0.0` if no stable tags exist.
+
+The release job uses the automatic `GITHUB_TOKEN` with `contents: write`.
+
+Download installable packages from the repository's
+[GitHub Releases](https://github.com/mayuranasairatnam/checkmk_fortimanager/releases).
+
+Local builds default to `1.0.2` and produce `check_fortimanager-1.0.2.mkp`.
+To override the version for one build, run `python3 -B build_mkp.py --version 1.2.3`.
 
 ## Lint checks
 
-The CI workflow defines Ruff and yamllint versions and rules directly in
-`.github/workflows/ci.yml`. To repeat these checks locally, install the
-listed tools and run the commands from the corresponding workflow steps.
-Ruff includes extensionless `libexec/agent_*` scripts.
+Run the workflow commands from the project root with the virtual environment
+active. Ruff checks Python files and the extensionless script pattern shown
+below. yamllint checks YAML files.
+
+```sh
+python3 -m pip install ruff==0.17.4 yamllint==1.38.0
+python3 -m ruff check --isolated --target-version py311 --select E4,E7,E9,F --config 'extend-include = ["**/libexec/agent_*"]' .
+yamllint -d '{extends: default, ignore: [".git/", ".venv/", ".ansible/", "dist/"]}' .
+```

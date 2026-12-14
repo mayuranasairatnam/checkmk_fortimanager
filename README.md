@@ -6,13 +6,17 @@
 
 ---
 
-Author: **Mayuran Asairatnam** · Package: **check_fortimanager**
+Author: **Mayuran Asairatnam** · Package: **check_fortimanager** · Version: **1.0.2**
 
 Monitor FortiManager through a native Checkmk special agent. No agent needs to
 be installed on the appliance. Choose **Admin user** for all supported services
 or **API user** for system information and ADOM device counts using an API token.
 
-## Admin user vs API user
+## Monitoring scope
+
+Track system information, API health and device counts per ADOM. Admin user mode also reports license utilization, managed devices, resources and support status.
+
+## Authentication methods
 
 | Service / function | Admin user (default) | API user |
 | --- | --- | --- |
@@ -52,6 +56,10 @@ See [installation](docs/installation.md) for the exact fields and defaults,
 [authentication](docs/authentication.md) for account permissions, and
 [monitoring](docs/monitoring.md) for services and thresholds.
 
+## Compatibility and validation
+
+The MKP declares compatibility with Checkmk **2.4 and 2.5**. The available GUI data depends on firmware and account permissions. Compare the discovered ADOMs and device counts with FortiManager.
+
 ## Tested environments
 
 | Component | Tested versions |
@@ -70,10 +78,12 @@ See [installation](docs/installation.md) for the exact fields and defaults,
 
 ## Contributing and license
 
-This project is independently developed and maintained. It is not affiliated with, sponsored by, or endorsed by Fortinet.
+This project is independently developed and maintained. It is not affiliated with, sponsored by, or endorsed by the vendors of the products it integrates with.
 
 See the [Contributing Guidelines](CONTRIBUTING.md) and [Code of Conduct](CODE_OF_CONDUCT.md).
-Licensed under [GPL-2.0-or-later](LICENSE). Copyright (C) 2026 Mayuran Asairatnam.
-Provided without warranty; appliance licenses/support are separate from this software license.
 
-Icons: [GitHub Octicons](https://github.com/primer/octicons), licensed under [MIT](docs/assets/octicons/LICENSE).
+Licensed under [GPL-2.0-or-later](LICENSE). Copyright (C) 2026 Mayuran Asairatnam.
+The MKP includes the license text. Device and service subscriptions are separate.
+This software is provided without warranty.
+
+[GitHub Octicons](https://github.com/primer/octicons) are licensed under [MIT](docs/assets/octicons/LICENSE).

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Build a deterministic native MKP for Checkmk 2.4 and 2.5 using the Python stdlib.
+Build a deterministic native MKP for Checkmk 2.4 and 2.5 using the Python standard library.
 """
 import argparse
 import gzip
@@ -13,12 +13,24 @@ import tarfile
 
 ROOT = Path(__file__).resolve().parent
 NAME = 'check_fortimanager'
-VERSION = '1.0.1'
+VERSION = '1.0.2'
+TITLE = 'FortiManager'
+DESCRIPTION = 'FortiManager HTTPS JSON-RPC monitoring: system, device licenses, managed devices, ADOMs, support and resources.'
+DOWNLOAD_URL = ''
+FAMILY = 'fortimanager'
+EXECUTABLE = 'fortimanager/libexec/agent_fortimanager'
 
 
 def package_version(value):
     """
-    Accept a stable semantic version for package metadata and filenames.
+    Validate a semantic version for package metadata and filenames.
+
+    Input:
+        value: Candidate version in MAJOR.MINOR.PATCH format.
+
+    Output:
+        Validated version string. Raises an argument error for invalid input.
+
     """
     if not re.fullmatch(r'(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)', value):
         raise argparse.ArgumentTypeError('Expected a version such as 1.0.0')
@@ -46,6 +58,21 @@ def entry(archive, name, data, executable=False):
     archive.addfile(info, io.BytesIO(data))
 
 
+def package_files():
+    """Map archive groups and member names to their source files."""
+    folder = ROOT / 'cmk_addons_plugins'
+    files = {}
+    for path in (folder / FAMILY).rglob('*'):
+        relative = path.relative_to(folder)
+        if not path.is_file() or path.suffix in ('.pyc', '.pyo'):
+            continue
+        if any(part.startswith('.') or part == '__pycache__' for part in relative.parts):
+            continue
+        files[relative.as_posix()] = path
+    files[f'{FAMILY}/LICENSE'] = ROOT / 'LICENSE'
+    return {'cmk_addons_plugins': dict(sorted(files.items()))}
+
+
 def build(version=VERSION):
     """
     Build a reproducible native Checkmk package.
@@ -58,28 +85,27 @@ def build(version=VERSION):
 
     """
     version = package_version(version)
-    family = ROOT / 'cmk_addons_plugins'
-    files = {str(p.relative_to(family)): p for p in family.rglob('*')
-             if p.is_file() and '__pycache__' not in p.parts and p.suffix != '.pyc'}
-    files['fortimanager/LICENSE'] = ROOT / 'LICENSE'
-    files = dict(sorted(files.items()))
+    groups = package_files()
     metadata = {
-        'name': NAME, 'title': 'FortiManager', 'version': version,
-        'author': 'Mayuran Asairatnam', 'description': 'FortiManager HTTPS JSON-RPC monitoring: system, device licenses, managed devices, ADOMs, support and resources.',
-        'download_url': '', 'version.min_required': '2.4.0', 'version.packaged': '2.4.0',
-        'version.usable_until': '2.5.99', 'num_files': len(files),
-        'files': {'cmk_addons_plugins': list(files)},
+        'name': NAME, 'title': TITLE, 'version': version,
+        'author': 'Mayuran Asairatnam',
+        'description': DESCRIPTION,
+        'download_url': DOWNLOAD_URL, 'version.min_required': '2.4.0', 'version.packaged': '2.4.0',
+        'version.usable_until': '2.5.99',
+        'num_files': sum(len(files) for files in groups.values()),
+        'files': {group: list(files) for group, files in groups.items()},
     }
-    inner = io.BytesIO()
-    with tarfile.open(fileobj=inner, mode='w', format=tarfile.USTAR_FORMAT) as archive:
-        for name, path in files.items():
-            entry(archive, name, path.read_bytes(), path.parent.name == 'libexec')
     output = ROOT / f'{NAME}-{version}.mkp'
     with output.open('wb') as raw, gzip.GzipFile(filename='', fileobj=raw, mode='wb', mtime=0) as compressed:
         with tarfile.open(fileobj=compressed, mode='w', format=tarfile.USTAR_FORMAT) as archive:
             entry(archive, 'info', (pprint.pformat(metadata, sort_dicts=True) + '\n').encode())
             entry(archive, 'info.json', (json.dumps(metadata, indent=2, sort_keys=True) + '\n').encode())
-            entry(archive, 'cmk_addons_plugins.tar', inner.getvalue())
+            for group, files in groups.items():
+                inner = io.BytesIO()
+                with tarfile.open(fileobj=inner, mode='w', format=tarfile.USTAR_FORMAT) as content:
+                    for name, path in files.items():
+                        entry(content, name, path.read_bytes(), name == EXECUTABLE)
+                entry(archive, f'{group}.tar', inner.getvalue())
     print(output)
     return output
 

@@ -4,7 +4,7 @@
 
 ## Requirements
 
-- Checkmk **2.4 or 2.5**, with Python **3.11+** and `requests` in the site environment.
+- Checkmk **2.4 or 2.5** with Python **3.11+** in the site environment.
 - HTTPS access from the Checkmk site to the FortiManager appliance.
 - A dedicated account or API token with the [required permissions](authentication.md).
 
@@ -42,7 +42,6 @@ See [development](development.md) for local setup and checks.
    Use the Checkmk Password Store for passwords and tokens.
 4. Review **ADOMs excluded from monitoring**. Checkmk 2.5 enables the
    prefilled list for new rules; in Checkmk 2.4, enable it manually if needed.
-   See [Default ADOM exclusions](#default-adom-exclusions).
 5. Review the [connection settings](#connection-settings), then save the rule.
 6. Activate changes and continue with [service discovery](#discover-and-check-services).
 
@@ -57,27 +56,6 @@ See [development](development.md) for local setup and checks.
 
 The certificate must match the target address. There is no separate API address
 or CA bundle override. See [authentication](authentication.md) for permissions.
-
-## Discover and check services
-
-Run service discovery on the host, accept the discovered services and activate
-changes. Inspect **FortiManager API** for collection errors. After changing the
-monitoring scope, rescan the host and use **Remove vanished services** for items
-that are no longer monitored.
-
-New ADOMs appear during normal service discovery. Configure periodic service
-discovery if new services should be accepted automatically. Removed ADOMs can
-remain UNKNOWN until their vanished services are removed. A failed ADOM list
-query does not remove stored services.
-
-As the Checkmk site user, run discovery and check the result:
-
-```sh
-cmk -vI YOUR_HOST
-cmk -nv YOUR_HOST
-```
-
-## Default ADOM exclusions
 
 In Checkmk 2.5, new rules enable the optional exclusion list automatically.
 In Checkmk 2.4, enable the option manually to apply the exclusions.
@@ -118,14 +96,33 @@ Excluded ADOMs receive no device-list query and no ADOM device-count service
 is discovered for them. Device-list failures for ADOMs still in the monitoring
 scope remain visible as errors.
 
-### Existing rules and services
+## Discover and check services
+
+Run service discovery on the host, accept the discovered services and activate
+changes. Inspect **FortiManager API** for collection errors. After changing the
+monitoring scope, rescan the host and use **Remove vanished services** for items
+that are no longer monitored.
+
+New ADOMs appear during normal service discovery. Configure periodic service
+discovery if new services should be accepted automatically. Removed ADOMs can
+remain UNKNOWN until their vanished services are removed. A failed ADOM list
+query does not remove stored services.
+
+As the Checkmk site user, run discovery and check the result:
+
+```sh
+cmk -vI YOUR_HOST
+cmk -nv YOUR_HOST
+```
+
+## Existing rules and services
 
 Updating the package does not add or replace exclusions in existing rules.
 Saved custom lists stay unchanged, and empty or disabled lists remain empty
 or disabled. To use the default exclusions in an existing rule:
 
 1. Open the rule and enable its ADOM exclusion option if necessary.
-2. Enter the names listed above, keeping any additional exclusions you need.
+2. Enter the ADOM names in [Connection settings](#connection-settings), keeping any additional exclusions you need.
 3. Save the rule and activate changes.
 4. Run **Rescan** on the affected host, then select **Remove vanished services**
    to remove ADOM services that are no longer monitored.
