@@ -6,7 +6,7 @@
 
 ---
 
-Author: **Mayuran Asairatnam** · Package: **check_fortimanager** · Version: **1.0.2**
+Author: **Mayuran Asairatnam** · Package: **check_fortimanager** · Version: **1.0.3**
 
 Monitor FortiManager through a native Checkmk special agent. No agent needs to
 be installed on the appliance. Choose **Admin user** for all supported services
@@ -56,9 +56,14 @@ See [installation](docs/installation.md) for the exact fields and defaults,
 [authentication](docs/authentication.md) for account permissions, and
 [monitoring](docs/monitoring.md) for services and thresholds.
 
+Compare the discovered ADOMs and device counts with FortiManager.
+
 ## Compatibility and validation
 
-The MKP declares compatibility with Checkmk **2.4 and 2.5**. The available GUI data depends on firmware and account permissions. Compare the discovered ADOMs and device counts with FortiManager.
+- **Checkmk:** 2.4 and 2.5
+- **Requirements:** Python 3.
+- **Compatibility:** GUI data availability depends on firmware and account permissions.
+- **Validation:** The plugin includes automated offline tests. The maintainer verified it in Checkmk using a real device or live service.
 
 ## Tested environments
 
