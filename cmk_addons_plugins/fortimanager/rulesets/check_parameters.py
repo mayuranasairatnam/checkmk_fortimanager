@@ -6,7 +6,7 @@ from cmk.rulesets.v1.form_specs import (
     DefaultValue, DictElement, Dictionary, Integer, LevelDirection, List, Percentage,
     SimpleLevels, SingleChoice, SingleChoiceElement, String,
 )
-from cmk.rulesets.v1.rule_specs import CheckParameters, HostCondition, Topic
+from cmk.rulesets.v1.rule_specs import CheckParameters, Topic, HostCondition
 
 
 def utilization(title):
@@ -85,10 +85,10 @@ def support_form():
 
 rule_spec_fortimanager_license = CheckParameters(
     name='fortimanager_license', title=Title('FortiManager device license utilization'),
-    topic=Topic.APPLICATIONS, parameter_form=license_form, condition=HostCondition())
+    topic=Topic.NETWORKING, parameter_form=license_form, condition=HostCondition())
 rule_spec_fortimanager_resources = CheckParameters(
     name='fortimanager_resources', title=Title('FortiManager resources'),
-    topic=Topic.APPLICATIONS, parameter_form=resource_form, condition=HostCondition())
+    topic=Topic.NETWORKING, parameter_form=resource_form, condition=HostCondition())
 rule_spec_fortimanager_support = CheckParameters(
     name='fortimanager_support', title=Title('FortiManager support expiration'),
-    topic=Topic.APPLICATIONS, parameter_form=support_form, condition=HostCondition())
+    topic=Topic.NETWORKING, parameter_form=support_form, condition=HostCondition())
