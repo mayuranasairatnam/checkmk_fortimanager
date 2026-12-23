@@ -2,7 +2,7 @@
 Metric definitions and historical graphs.
 """
 from cmk.graphing.v1 import Title
-from cmk.graphing.v1.metrics import AutoPrecision, Color, DecimalNotation, IECNotation, Metric, StrictPrecision, Unit
+from cmk.graphing.v1.metrics import AutoPrecision, Color, DecimalNotation, IECNotation, Metric, SINotation, StrictPrecision, Unit
 from cmk.graphing.v1.graphs import Graph, MinimalRange
 from cmk.graphing.v1.perfometers import Closed, FocusRange, Perfometer
 
@@ -73,3 +73,33 @@ graph_fortimanager_memory_total = Graph(name='fortimanager_memory_total', title=
     simple_lines=['fmg_memory_total'])
 graph_fortimanager_memory_free = Graph(name='fortimanager_memory_free', title=Title('FortiManager Memory free'),
     simple_lines=['fmg_memory_free'])
+
+metric_fmg_if_in_bps = Metric(name='fmg_if_in_bps', title=Title('Interface traffic (In)'),
+    unit=Unit(SINotation('bit/s'), AutoPrecision(2)), color=Color.BLUE)
+
+metric_fmg_if_out_bps = Metric(name='fmg_if_out_bps', title=Title('Interface traffic (Out)'),
+    unit=Unit(SINotation('bit/s'), AutoPrecision(2)), color=Color.GREEN)
+graph_fortimanager_interface_bps = Graph(name='fortimanager_interface_bps', title=Title('Interface traffic'),
+    simple_lines=['fmg_if_in_bps', 'fmg_if_out_bps'], optional=['fmg_if_out_bps'])
+graph_fortimanager_interface_bps_out = Graph(name='fortimanager_interface_bps_out', title=Title('Interface traffic (Out)'),
+    simple_lines=['fmg_if_out_bps'], conflicting=['fmg_if_in_bps'])
+
+metric_fmg_if_in_usage = Metric(name='fmg_if_in_usage', title=Title('Interface utilization (In)'),
+    unit=Unit(DecimalNotation('%'), AutoPrecision(2)), color=Color.BLUE)
+
+metric_fmg_if_out_usage = Metric(name='fmg_if_out_usage', title=Title('Interface utilization (Out)'),
+    unit=Unit(DecimalNotation('%'), AutoPrecision(2)), color=Color.GREEN)
+graph_fortimanager_interface_usage = Graph(name='fortimanager_interface_usage', title=Title('Interface utilization'),
+    simple_lines=['fmg_if_in_usage', 'fmg_if_out_usage'], optional=['fmg_if_out_usage'])
+graph_fortimanager_interface_usage_out = Graph(name='fortimanager_interface_usage_out', title=Title('Interface utilization (Out)'),
+    simple_lines=['fmg_if_out_usage'], conflicting=['fmg_if_in_usage'])
+
+metric_fmg_if_rx_packets = Metric(name='fmg_if_rx_packets', title=Title('Interface packet rate (In)'),
+    unit=Unit(DecimalNotation('/s'), AutoPrecision(2)), color=Color.BLUE)
+
+metric_fmg_if_tx_packets = Metric(name='fmg_if_tx_packets', title=Title('Interface packet rate (Out)'),
+    unit=Unit(DecimalNotation('/s'), AutoPrecision(2)), color=Color.GREEN)
+graph_fortimanager_interface_packets = Graph(name='fortimanager_interface_packets', title=Title('Interface packet rate'),
+    simple_lines=['fmg_if_rx_packets', 'fmg_if_tx_packets'], optional=['fmg_if_tx_packets'])
+graph_fortimanager_interface_packets_out = Graph(name='fortimanager_interface_packets_out', title=Title('Interface packet rate (Out)'),
+    simple_lines=['fmg_if_tx_packets'], conflicting=['fmg_if_rx_packets'])

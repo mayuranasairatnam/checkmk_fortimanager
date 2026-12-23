@@ -86,9 +86,9 @@ means the files are identical.
 
 ```sh
 first=$(mktemp) &&
-  cp check_fortimanager-1.0.2.mkp "$first" &&
+  cp check_fortimanager-1.0.4.mkp "$first" &&
   python3 -B build_mkp.py &&
-  cmp "$first" check_fortimanager-1.0.2.mkp &&
+  cmp "$first" check_fortimanager-1.0.4.mkp &&
   rm "$first"
 ```
 
@@ -110,7 +110,7 @@ The release job uses the automatic `GITHUB_TOKEN` with `contents: write`.
 Download installable packages from the repository's
 [GitHub Releases](https://github.com/mayuranasairatnam/checkmk_fortimanager/releases).
 
-Local builds default to `1.0.2` and produce `check_fortimanager-1.0.2.mkp`.
+Local builds default to `1.0.4` and produce `check_fortimanager-1.0.4.mkp`.
 To override the version for one build, run `python3 -B build_mkp.py --version 1.2.3`.
 
 ## Lint checks

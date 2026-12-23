@@ -18,10 +18,11 @@ Graphs record the exported performance metrics at normal Checkmk intervals.
 
 | Service | Data / performance metrics |
 | --- | --- |
+| FortiManager Interface &lt;port&gt; | Admin user only. Local port configuration, link status and directional traffic rates when available |
 | FortiManager System &lt;Field&gt; | Seven dedicated services: HA Mode, Hostname, Max Number of Admin Domains, Max Number of Device Groups, Platform Type, Serial Number and Version; capacity metrics `fmg_max_adoms`, `fmg_max_device_groups` |
 | FortiManager Device License | `used_devices`, `licensed_devices`, `free_devices`, `utilization_percent` |
 | FortiManager Managed Devices | `fmg_fortigates`, `fmg_fortiap`, `fmg_fortiswitch`, `fmg_fortiextender` |
-| FortiManager ADOM &lt;Name&gt; Devices | `devices`; one service per ADOM, including empty ADOMs |
+| FortiManager ADOM &lt;Name&gt; Devices | `devices`; one service per ADOM, including empty ADOMs. Summary and details show the managed device total as `FortiGate: X`. |
 | FortiManager Support | API status, expiry date, `fmg_support_days` |
 | FortiManager Resources | `fmg_cpu_percent`, `fmg_disk_percent`, `fmg_memory_percent`, `fmg_memory_used`, `fmg_memory_total`, `fmg_memory_free` |
 | FortiManager API | Additional service for query errors and failed logout |
@@ -33,6 +34,23 @@ in one combined service. Hardware/software inventory is available for devices re
 Historical graphs use Checkmk's normal recording from the start of monitoring.
 Existing FortiManager time series are not imported. The package contains metric
 definitions, combined and individual graphs, and a license perfometer.
+
+**Local interfaces.** After upgrading, run service discovery and replace the old
+`Interface <port>` services with `FortiManager Interface <port>`. Update any
+service name filters and activate changes. The renamed services may start
+new time series. The agent joins
+local JSON-RPC configuration and HTTPS faceplate records by port name.
+Admin user mode discovers active links. When the entire faceplate is unavailable,
+enabled ports remain discoverable and report UNKNOWN for the link. A monitored link that goes down
+becomes CRIT. An unavailable interface query produces a warning on the API
+service if the other queries succeeded. API user mode skips both interface queries. After upgrading token hosts,
+run service discovery, remove vanished interface services and activate changes.
+
+Two samples are required after discovery or a counter reset. The check treats
+`received` and `sent` as cumulative bytes and graphs both directions with automatic SI scaling (bit/s, kbit/s, Mbit/s or Gbit/s).
+It reports utilization only with a numeric faceplate speed. `Auto` gives no
+capacity. MAC address, duplex information and packet rates depend on the
+fields the appliance supplies. No SSH or SNMP access is used for interfaces.
 
 ## Rules and defaults
 

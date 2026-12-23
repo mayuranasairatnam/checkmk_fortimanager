@@ -7,6 +7,7 @@
       "fortimanager/agent_based/fortimanager.py",
       "fortimanager/agent_based/fortimanager_adoms.py",
       "fortimanager/agent_based/fortimanager_api.py",
+      "fortimanager/agent_based/fortimanager_interfaces.py",
       "fortimanager/agent_based/fortimanager_inventory.py",
       "fortimanager/agent_based/fortimanager_license.py",
       "fortimanager/agent_based/fortimanager_managed.py",

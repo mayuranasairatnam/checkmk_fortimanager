@@ -6,7 +6,7 @@
 
 ---
 
-Author: **Mayuran Asairatnam** · Package: **check_fortimanager** · Version: **1.0.3**
+Author: **Mayuran Asairatnam** · Package: **check_fortimanager** · Version: **1.0.4**
 
 Monitor FortiManager through a native Checkmk special agent. No agent needs to
 be installed on the appliance. Choose **Admin user** for all supported services
@@ -14,13 +14,18 @@ or **API user** for system information and ADOM device counts using an API token
 
 ## Monitoring scope
 
-Track system information, API health and device counts per ADOM. Admin user mode also reports license utilization, managed devices, resources and support status.
+Track system information, local interfaces, API health and device counts per ADOM. Admin user mode also reports license utilization, managed devices, resources and support status.
 
 ## Authentication methods
 
 | Service / function | Admin user (default) | API user |
 | --- | --- | --- |
 | Credentials | API user name and password | API token only |
+| FortiManager Interface &lt;port&gt; — admin state, alias, type, IP and configured speed | Yes | Not collected |
+| Interface link state | When the faceplate reports link status | Not collected |
+| Inbound and outbound traffic graphs | After two byte counter samples | Not collected |
+| Interface utilization (%) | With traffic rates and a numeric faceplate speed | Not collected |
+| RX and TX packet rates | With packet counters | Not collected |
 | FortiManager System Hostname | Yes | Yes |
 | FortiManager System Version | Yes | Yes |
 | FortiManager System Serial Number | Yes | Yes |
@@ -38,6 +43,12 @@ Track system information, API health and device counts per ADOM. Admin user mode
 | Graphs for collected metrics | Yes | Yes; system capacity and ADOM counts |
 | Session login / logout | Yes | No; Bearer token |
 | `/gui/sys/` queries through the GUI proxy | Yes | No |
+
+Only **Admin user** reads local port configuration through JSON-RPC and requests `/gui/sys/faceplate` over HTTPS. A speed of `Auto` allows
+traffic graphs when byte counters are available, but gives no link capacity
+for calculating utilization. MAC addresses and duplex appear only when the
+appliance reports them. **API user** skips interface collection and discovery.
+See [interface monitoring](docs/monitoring.md#monitoring-scope-and-services).
 
 API user mode skips GUI queries and does not discover the four dependent
 services. After switching an existing host to **API user**, run **Rescan →

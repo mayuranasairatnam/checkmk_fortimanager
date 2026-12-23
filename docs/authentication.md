@@ -84,12 +84,14 @@ and appears in the API service and affected monitoring services.
 
 ## API endpoints
 
-The agent uses these endpoints:
+Only **Admin user** queries `/cli/global/system/interface` and `/gui/sys/faceplate`.
 
 | HTTPS path | Method | API URL |
 | --- | --- | --- |
 | `/jsonrpc` | `exec` | `/sys/login/user` |
 | `/jsonrpc` | `get` | `/sys/status` |
+| `/jsonrpc` | `get` | `/cli/global/system/interface` |
+| `/cgi-bin/module/flatui_proxy` | `get` | `/gui/sys/faceplate` |
 | `/cgi-bin/module/flatui_proxy` | `get` | `/gui/sys/license` |
 | `/cgi-bin/module/flatui_proxy` | `get` | `/gui/sys/resource/realtime` |
 | `/jsonrpc` | `get` | `/dvmdb/adom` |

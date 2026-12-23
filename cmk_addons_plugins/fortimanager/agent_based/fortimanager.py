@@ -8,6 +8,7 @@ without exposing duplicate registrations during plugin discovery.
 
 from . import fortimanager_adoms as _adoms
 from . import fortimanager_api as _api
+from . import fortimanager_interfaces as _interfaces
 from . import fortimanager_license as _license
 from . import fortimanager_managed as _managed
 from . import fortimanager_resources as _resources
@@ -17,10 +18,15 @@ from ..lib import common as _common
 
 
 _EXPORTS = {
+    'port_state': _interfaces.port_state,
+    'discover_interfaces': _interfaces.discover_interfaces,
+    'check_interfaces': _interfaces.check_interfaces,
+    'check_plugin_fortimanager_interfaces': _interfaces.check_plugin_fortimanager_interfaces,
     'SYSTEM_FIELDS': _system.SYSTEM_FIELDS,
     'agent_section_fortimanager': _api.agent_section_fortimanager,
     'check_adoms': _adoms.check_adoms,
     'check_api': _api.check_api,
+    'host_labels_fortimanager': _api.host_labels_fortimanager,
     'check_license': _license.check_license,
     'check_managed': _managed.check_managed,
     'check_plugin_fortimanager_adoms': _adoms.check_plugin_fortimanager_adoms,

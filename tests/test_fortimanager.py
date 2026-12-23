@@ -154,12 +154,16 @@ except ImportError:
             yield Metric(metric_name, value)
 
     api = types.ModuleType('cmk.agent_based.v2')
-    for name, value in {'AgentSection': Record, 'CheckPlugin': Record, 'InventoryPlugin': Record,
+    for name, value in {'HostLabel': tuple, 'AgentSection': Record, 'CheckPlugin': Record, 'InventoryPlugin': Record,
                         'Attributes': Record, 'TableRow': Record, 'Metric': Metric,
                         'Result': Result, 'Service': Record, 'State': State,
                         'check_levels': check_levels, 'render': types.SimpleNamespace(
                             percent=lambda v: f'{v:.1f}%', bytes=lambda v: f'{v} B')}.items():
         setattr(api, name, value)
+    api.GetRateError = ValueError
+    api.get_rate = None
+    api.get_value_store = dict
+    api.render.networkbandwidth = str
     for name in ('cmk', 'cmk.agent_based'):
         sys.modules[name] = types.ModuleType(name)
     sys.modules['cmk.agent_based.v2'] = api
@@ -174,6 +178,7 @@ from cmk_addons.plugins.fortimanager.agent_based import (  # noqa: E402 - Instal
     fortimanager as legacy_checks,
     fortimanager_inventory as inventory_checks,
     fortimanager_api as api_checks,
+    fortimanager_interfaces as interface_checks,
     fortimanager_system as system_checks,
     fortimanager_license as license_checks,
     fortimanager_managed as managed_checks,
@@ -184,6 +189,7 @@ from cmk_addons.plugins.fortimanager.agent_based import (  # noqa: E402 - Instal
 
 CHECK_MODULES = (
     legacy_checks,
+    interface_checks,
     api_checks,
     system_checks,
     license_checks,
@@ -271,11 +277,12 @@ class FakeClient:
         Return a fixture response or simulate a configured API failure.
 
         Input:
-            url: API resource path.
-            kwargs: Additional keyword arguments forwarded to the operation.
+            url: Requested API path.
+            kwargs: Request options including verbose enumeration and GUI flags.
 
         Output:
-            Deep copy of the fixture response, or raises the configured API error.
+            Fixture response including local interface lists, or a simulated API error.
+
         """
         self.calls.append((url, kwargs))
         if url in self.failures:
@@ -286,6 +293,7 @@ class FakeClient:
         if url.startswith('/pm/config/adom/'):
             return []
         return copy.deepcopy({
+            '/cli/global/system/interface': [], '/gui/sys/faceplate': [],
             '/sys/status': SYSTEM, '/gui/sys/license': LICENSE,
             '/gui/sys/resource/realtime': RESOURCES,
             '/gui/device/platforms': [],
@@ -449,6 +457,25 @@ class CollectorTests(unittest.TestCase):
         self.assertEqual(metrics(result), {})
         self.assertIn(check_types.State.UNKNOWN, states(result))
 
+    def test_adom_fortigate_summary_and_details(self):
+        """
+        Verify that both ADOM views display the same managed device total.
+
+        Input:
+            None.
+
+        Output:
+            None. Assertions verify both labels and the devices metric.
+
+        """
+        data = section()
+        item = 'production / 7.4'
+        data['adoms']['data'][item]['count'] = 2
+        results = list(adoms_checks.check_adoms(item, data))
+        self.assertEqual(results[0].summary, 'FortiGate: 2')
+        self.assertEqual(results[0].details, 'FortiGate: 2')
+        self.assertEqual(metrics(results), {'devices': 2})
+
     def test_empty_adom_is_valid_zero(self):
         """
         Verify empty ADOM is valid zero.
@@ -579,15 +606,113 @@ class TransportTests(unittest.TestCase):
         client.opener = types.SimpleNamespace(open=response)
         return client
 
+    def test_service_name_prefixes(self):
+        """
+        Check the product prefix of every service and the rendered interface name.
+
+        Input:
+            None.
+
+        Output:
+            None. Verifies service names without requiring a running Checkmk site.
+
+        """
+        for path in (FAMILY / 'agent_based').glob('*.py'):
+            for node in ast.walk(ast.parse(path.read_text())):
+                if isinstance(node, ast.keyword) and node.arg == 'service_name':
+                    self.assertTrue(ast.literal_eval(node.value).startswith('FortiManager '), path)
+        template = interface_checks.check_plugin_fortimanager_interfaces.service_name
+        self.assertEqual(template % 'port1', 'FortiManager Interface port1')
+
+    def test_interface_api(self):
+        """
+        Join port settings and faceplate samples by name using the two HTTPS transports.
+
+        Input:
+            None.
+
+        Output:
+            None. Checks request format, filtering, link discovery, counters and rates.
+
+        """
+        config = [{'name': 'port1', 'type': 1, 'status': 16, 'ip': ['192.0.2.1', '255.255.255.0'],
+                   'alias': 'WAN', 'allowaccess': 7}, {'name': 'port2', 'status': 16}]
+        live = [{'name': 'port2', 'up': 0}, {'name': 'port1', 'up': 1, 'bandwidth': 'Auto',
+                'received': 1257885154, 'sent': 5219553002}]
+        client = self.client({})
+        client.session = 'fixture'
+        responses = [
+            {'code': 0, 'data': {'result': [{'status': {'code': 0}, 'data': config}]}},
+            {'result': [{'status': {'code': 0}, 'data': live}]},
+        ]
+        with patch.object(client.opener, 'open', side_effect=[
+                io.BytesIO(json.dumps(data).encode()) for data in responses]) as transport:
+            ports = agent.collect_interfaces(client)
+        requests = [call.args[0] for call in transport.call_args_list]
+        self.assertEqual(json.loads(requests[0].data)['params'][0]['url'], '/cli/global/system/interface')
+        self.assertEqual(json.loads(requests[1].data), {'method': 'get', 'url': '/gui/sys/faceplate'})
+        self.assertEqual(requests[1].get_header('Cookie'), 'CURRENT_SESSION=fixture')
+        self.assertNotIn('allowaccess', ports['data']['port1'])
+        data = {'interfaces': ports}
+        self.assertEqual([s.item for s in interface_checks.discover_interfaces(data)], ['port1'])
+        with patch.object(interface_checks, 'get_value_store', return_value={}), \
+                patch.object(interface_checks, 'get_rate', side_effect=[125, 0]) as rates:
+            results = list(interface_checks.check_interfaces('port1', data))
+        self.assertEqual(rates.call_args_list[1].args[3], 5219553002)
+        self.assertEqual(metrics(results), {'fmg_if_in_bps': 1000, 'fmg_if_out_bps': 0})
+        self.assertIn('Address: 192.0.2.1/24', [r.summary for r in results if hasattr(r, 'summary')])
+        self.assertIn(check_types.State.CRIT, states(list(interface_checks.check_interfaces('port2', data))))
+        self.assertEqual(next(interface_checks.check_interfaces('missing', data)).state, check_types.State.UNKNOWN)
+
+    def test_interface_modes(self):
+        """
+        Verify token restrictions, unavailable faceplate data, rate resets and numeric capacity.
+
+        Input:
+            None.
+
+        Output:
+            None. Checks partial failures, optional fields and per-direction utilization.
+
+        """
+        client = FakeClient({'/cli/global/system/interface': [{'name': 'port1', 'status': 'up'}],
+                             '/gui/sys/faceplate': 'denied'})
+        token_client = FakeClient({})
+        token_client.api_token = 'test-token'
+        data = agent.collect(token_client, None, None)
+        self.assertNotIn('interfaces', data)
+        self.assertFalse(any(call[0] in ('/cli/global/system/interface', '/gui/sys/faceplate')
+                             for call in token_client.calls if isinstance(call, tuple)))
+        self.assertEqual(list(interface_checks.discover_interfaces(data)), [])
+        data['interfaces'] = {'config_only': True, 'data': {'port1': {'status': 'up'}}}
+        self.assertEqual(list(interface_checks.discover_interfaces(data)), [])
+        ports = agent.collect_interfaces(client)
+        data = {'interfaces': ports, 'api': {'errors': []}}
+        self.assertEqual(next(api_checks.check_api(data)).state, check_types.State.WARN)
+        self.assertEqual([s.item for s in interface_checks.discover_interfaces(data)], ['port1'])
+        self.assertIn(check_types.State.UNKNOWN, states(list(interface_checks.check_interfaces('port1', data))))
+        ports['data']['port1'].update(up=1, bandwidth='1000 Mbps/Full Duplex', received=10, sent=2,
+                                    rx_packets=5, tx_packets=0)
+        with patch.object(interface_checks, 'get_value_store', return_value={}), \
+                patch.object(interface_checks, 'get_rate', side_effect=[12500000, 0, 3, 0]):
+            values = metrics(list(interface_checks.check_interfaces('port1', data)))
+        self.assertEqual(values['fmg_if_in_usage'], 10)
+        self.assertEqual(values['fmg_if_rx_packets'], 3)
+        with patch.object(interface_checks, 'get_value_store', return_value={}), \
+                patch.object(interface_checks, 'GetRateError', ValueError), \
+                patch.object(interface_checks, 'get_rate', side_effect=ValueError):
+            self.assertEqual(metrics(list(interface_checks.check_interfaces('port1', data))), {})
+
     def test_token_collection_skips_login_logout_and_authenticates_all_requests(self):
         """
         Verify bearer authentication on every request without session login or logout.
 
         Input:
-            A token client and simulated JSON-RPC requests.
+            None.
 
         Output:
-            Every request carries the token without session login or logout.
+            None. Verifies token authentication without interface requests.
+
         """
         client = self.client({})
         client.api_token = 'test-api-token'
@@ -597,7 +722,8 @@ class TransportTests(unittest.TestCase):
             Validate the outgoing bearer request and return a simulated JSON-RPC response.
 
             Input:
-                An outbound request and timeout.
+                request: Outbound HTTP request.
+                timeout: Request timeout in seconds.
 
             Output:
                 A simulated JSON-RPC response after verifying authentication headers.
@@ -654,10 +780,11 @@ class TransportTests(unittest.TestCase):
         Read a token from standard input without requiring a username.
 
         Input:
-            A token supplied on standard input without a username.
+            None.
 
         Output:
-            The agent accepts token authentication.
+            None. Verifies token authentication without interface requests.
+
         """
         client = self.client({'result': [{'status': {'code': -11, 'message': 'secret'}}]})
         client.api_token = 'test-api-token'
@@ -803,6 +930,66 @@ class CheckTests(unittest.TestCase):
     Output:
         CheckTests instance.
     """
+    def test_host_ha_mode_label(self):
+        """
+        Verify the reported FortiManager HA mode is normalized to shared labels.
+
+        Input:
+            None.
+
+        Output:
+            None. Checks standalone spellings, primary and secondary modes and missing values.
+
+        """
+        for mode, expected in (
+            ('Stand Alone', 'standalone'),
+            ('Stand-Alone', 'standalone'),
+            ('standalone', 'standalone'),
+            ('Primary', 'active-passive'),
+            ('Secondary', 'active-passive'),
+            ('a-p', 'active-passive'),
+            ('Active Passive', 'active-passive'),
+            ('a-a', 'active-active'),
+            ('Active Active', 'active-active'),
+            ('unknown', None),
+            (None, None),
+        ):
+            data = {'system': {'data': {'HA Mode': mode}}}
+            with patch.object(api_checks, 'HostLabel', lambda key, value: (key, value)):
+                labels = dict(api_checks.host_labels_fortimanager(data))
+            self.assertEqual(labels.get('fortinet/ha_mode'), expected)
+
+    def test_host_model_labels(self):
+        """
+        Verify normalized FortiManager model labels for virtual and hardware appliances.
+
+        Input:
+            None.
+
+        Output:
+            None. Checks model, deployment and version labels for reported platform types.
+
+        """
+        for platform, model, deployment in (
+            ('FMG-VM64', 'FMG-VM', 'virtual'),
+            ('FMG-VM64-KVM', 'FMG-VM', 'virtual'),
+            ('FMGVM64', 'FMG-VM', 'virtual'),
+            ('FortiManager-VM', 'FMG-VM', 'virtual'),
+            ('FMG-200G', 'FMG-200G', 'hardware'),
+            ('fmg200g', 'FMG-200G', 'hardware'),
+            ('200G', 'FMG-200G', 'hardware'),
+            ('FortiManager 200G', 'FMG-200G', 'hardware'),
+            (' unknown ', None, None),
+            ('', None, None),
+            (None, None, None),
+        ):
+            data = {'system': {'data': {'Platform Type': platform, 'Version': 'v7.6.9'}}}
+            with patch.object(api_checks, 'HostLabel', lambda key, value: (key, value)):
+                labels = dict(api_checks.host_labels_fortimanager(data))
+            self.assertEqual(labels.get('fortinet/model'), model)
+            self.assertEqual(labels.get('fortinet/deployment'), deployment)
+            self.assertEqual(labels['fortinet/version'], '7.6.9')
+
     def test_license_levels_and_counts(self):
         """
         Verify license levels and counts.
@@ -1189,13 +1376,14 @@ class IntegrationTests(unittest.TestCase):
         Verify that all check plugins and the shared parser register exactly once.
 
         Input:
-            Feature modules imported through the Checkmk plugin namespace.
+            None.
 
         Output:
-            None; assertions fail for missing, duplicate or misplaced registrations.
+            None. Verifies unique registrations including the local interface check.
+
         """
         expected = {
-            'fortimanager_api', 'fortimanager_system', 'fortimanager_license',
+            'fortimanager_interfaces', 'fortimanager_api', 'fortimanager_system', 'fortimanager_license',
             'fortimanager_managed', 'fortimanager_adoms', 'fortimanager_support',
             'fortimanager_resources',
         }

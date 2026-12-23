@@ -8,6 +8,7 @@ import re
 import socket
 import ssl
 import sys
+import time
 from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote
@@ -108,9 +109,9 @@ class Client:
         self.session = None
         self.request_id = 0
 
-    def call(self, url, method='get', data=None, gui=False, require_data=True, scope=None):
+    def call(self, url, method='get', data=None, gui=False, require_data=True, scope=None, *, verbose=False):
         """
-        Execute and validate a JSON-RPC or GUI proxy request.
+        Validate JSON-RPC and GUI responses including wrapped interface lists.
 
         Input:
             url: API resource path.
@@ -118,7 +119,8 @@ class Client:
             data: Payload to process.
             gui: Whether to use the GUI proxy envelope and session cookie.
             require_data: Whether a response without data is an error.
-        scope: Optional FortiManager scope members for a JSON-RPC request.
+            scope: Optional FortiManager scope members for a JSON-RPC request.
+            verbose: Request readable enumeration values for local interface configuration.
 
         Output:
             Decoded result data; raises APIError for transport, status or response errors.
@@ -133,6 +135,8 @@ class Client:
         # flatui_proxy accepts the GUI's flat envelope, not JSON-RPC params.
         body = {'method': method, **param} if gui else {
             'id': self.request_id, 'method': method, 'params': [param]}
+        if verbose and not gui:
+            body['verbose'] = 1
         headers = {'Content-Type': 'application/json', 'Accept': 'application/json'}
         if self.api_token:
             headers['Authorization'] = 'Bearer ' + self.api_token
@@ -160,6 +164,9 @@ class Client:
             raise APIError(f'Invalid response or transport error for {url}') from None
         if not isinstance(payload, dict) or payload.get('error') is not None:
             raise APIError(f'JSON-RPC error for {url}')
+        if (url == '/cli/global/system/interface' and payload.get('code') == 0
+                and isinstance(payload.get('data'), dict) and 'result' not in payload):
+            payload = payload['data']
         results = payload.get('result')
         if isinstance(results, dict):
             results = [results]
@@ -484,9 +491,43 @@ def apply_platform_catalog(client, inventory):
                 record['platform'] = model
 
 
+def collect_interfaces(client):
+    """
+    Merge local interface settings with the session-only faceplate by port name.
+
+    Input:
+        client: Authenticated appliance API client.
+
+    Output:
+        Filtered port data, sample time in Unix seconds and optional query diagnostics.
+
+    """
+    ports = {}
+    errors = []
+    for path in ('/cli/global/system/interface', '/gui/sys/faceplate'):
+        try:
+            rows = list_data(client.call(path, gui=True) if path.startswith('/gui/')
+                             else client.call(path, verbose=True))
+        except APIError as exc:
+            errors.append(f'{path}: {exc}')
+            continue
+        for row in rows:
+            name = row.get('name')
+            if not isinstance(name, str) or not name.strip():
+                continue
+            port = ports.setdefault(name, {})
+            for field in ('alias', 'description', 'ip', 'mask', 'type', 'status', 'speed',
+                          'mac', 'macaddr', 'bandwidth', 'up', 'received', 'sent',
+                          'rx_packets', 'tx_packets'):
+                value = row.get(field)
+                if value is not None and value != '':
+                    port.setdefault(field, value)
+    return {'data': ports, 'sampled': time.time(), 'errors': errors}
+
+
 def collect(client, user, password, exclude_adoms=()):
     """
-    Collect monitoring data while preserving partial failures and closing the session.
+    Collect interface and monitoring data while preserving partial failures and closing the session.
 
     Input:
         client: Client used to obtain API or SSH data.
@@ -495,7 +536,7 @@ def collect(client, user, password, exclude_adoms=()):
         exclude_adoms: Exact ADOM names to omit from device queries and discovery.
 
     Output:
-        Section dictionary containing collected data and API error diagnostics.
+        Section dictionary with API diagnostics and local interfaces only for admin sessions.
 
     """
     token_mode = bool(getattr(client, 'api_token', None))
@@ -523,6 +564,8 @@ def collect(client, user, password, exclude_adoms=()):
             except APIError as exc:
                 section[key] = {'error': str(exc)}
                 errors.append(str(exc))
+        if not token_mode:
+            section['interfaces'] = collect_interfaces(client)
         try:
             adoms = list_data(client.call('/dvmdb/adom'))
             names = [entry.get('name') for entry in adoms]

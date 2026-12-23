@@ -131,3 +131,8 @@ New-rule prefill uses `ListExtended.prefill`. The outer `DictionaryExtended`
 receives `default_checked` only when that field exists in
 `DictionaryExtended.__dataclass_fields__` (Checkmk 2.5). With the Checkmk 2.4
 constructor, no additional default parameters are passed.
+
+## TLS certificate verification
+
+The `tls` rule defaults to **Verify certificate** (`verify`). Select
+**Skip certificate verification** (`skip`) only on a trusted test network.

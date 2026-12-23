@@ -26,14 +26,14 @@ def discover_adoms(section):
 
 def check_adoms(item, section):
     """
-    Evaluate ADOMs and report monitoring results.
+    Display the managed device total as FortiGate in the ADOM summary and details.
 
     Input:
         item: Service item identifying the monitored entity.
         section: Parsed agent data for the registered section.
 
     Output:
-        Yields Checkmk Result objects and metrics produced by the check or its helpers.
+        Yields an error result or an OK result and the devices metric.
 
     """
     data, error = source(section, 'adoms')
@@ -51,7 +51,8 @@ def check_adoms(item, section):
     if value is None:
         yield Result(state=State.UNKNOWN, summary='Missing or invalid ADOM device count')
     else:
-        yield Result(state=State.OK, summary=f'Devices: {value:.0f}')
+        summary = f'FortiGate: {value:.0f}'
+        yield Result(state=State.OK, summary=summary, details=summary)
         yield Metric('devices', value)
 
 
