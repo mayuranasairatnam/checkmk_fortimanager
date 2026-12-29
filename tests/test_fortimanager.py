@@ -181,7 +181,6 @@ from cmk_addons.plugins.fortimanager.agent_based import (  # noqa: E402 - Instal
     fortimanager_interfaces as interface_checks,
     fortimanager_system as system_checks,
     fortimanager_license as license_checks,
-    fortimanager_managed as managed_checks,
     fortimanager_adoms as adoms_checks,
     fortimanager_support as support_checks,
     fortimanager_resources as resources_checks,
@@ -193,7 +192,6 @@ CHECK_MODULES = (
     api_checks,
     system_checks,
     license_checks,
-    managed_checks,
     adoms_checks,
     support_checks,
     resources_checks,
@@ -281,7 +279,7 @@ class FakeClient:
             kwargs: Request options including verbose enumeration and GUI flags.
 
         Output:
-            Fixture response including local interface lists, or a simulated API error.
+            Fixture response with empty device groups by default, or a simulated API error.
 
         """
         self.calls.append((url, kwargs))
@@ -290,7 +288,7 @@ class FakeClient:
             if isinstance(failure, str):
                 raise agent.APIError(failure)
             return failure
-        if url.startswith('/pm/config/adom/'):
+        if url.startswith('/pm/config/adom/') or url.endswith('/group'):
             return []
         return copy.deepcopy({
             '/cli/global/system/interface': [], '/gui/sys/faceplate': [],
@@ -457,51 +455,98 @@ class CollectorTests(unittest.TestCase):
         self.assertEqual(metrics(result), {})
         self.assertIn(check_types.State.UNKNOWN, states(result))
 
-    def test_adom_fortigate_summary_and_details(self):
+    def test_adom_device_breakdown(self):
         """
-        Verify that both ADOM views display the same managed device total.
+        Count devices independently per ADOM and separate FortiSASE from FortiGates.
 
         Input:
             None.
 
         Output:
-            None. Assertions verify both labels and the devices metric.
+            None. Checks summaries and metrics for shared, GUI-only and absent connectors.
 
         """
-        data = section()
-        item = 'production / 7.4'
-        data['adoms']['data'][item]['count'] = 2
-        results = list(adoms_checks.check_adoms(item, data))
-        self.assertEqual(results[0].summary, 'FortiGate: 2')
-        self.assertEqual(results[0].details, 'FortiGate: 2')
-        self.assertEqual(metrics(results), {'devices': 2})
+        connector = {'name': 'sase', 'os_type': 29, 'conn_status': 'down'}
+        responses = {
+            '/dvmdb/adom': [{'name': 'root', 'oid': 3}, {'name': 'branch'}],
+            '/dvmdb/adom/root/device': [{'name': 'gate'}, connector],
+            '/dvmdb/adom/branch/device': [{'name': 'other'}],
+            '/gui/adoms/3/devices/items': {'byId': {'186': connector}},
+            '/pm/config/adom/root/obj/wireless-controller/wtp': [{'wtp-id': 'ap1'}, {'wtp-id': 'ap2'}],
+            '/pm/config/adom/root/obj/fsp/managed-switch': [{'switch-id': 'sw1'}],
+            '/pm/config/adom/root/obj/extension-controller/extender': [{'id': 'ext1'}],
+            '/pm/config/adom/branch/obj/fsp/managed-switch': 'denied',
+        }
+        data = section(FakeClient(responses))
+        results = list(adoms_checks.check_adoms('root', data))
+        summary = 'FortiGates: 1, FortiAPs: 2, FortiSwitches: 1, FortiExtenders: 1, FortiSASE: 1'
+        self.assertEqual(results[0].summary, summary)
+        self.assertEqual(results[0].details, summary)
+        self.assertEqual(metrics(results), {'devices': 2, 'fmg_fortigates': 1, 'fmg_fortiap': 2,
+                                           'fmg_fortiswitch': 1, 'fmg_fortiextender': 1, 'fmg_fortisase': 1})
+        branch = list(adoms_checks.check_adoms('branch', data))
+        self.assertEqual(branch[0].summary,
+                         'FortiGates: 1, FortiAPs: 0, FortiSwitches: 0, FortiExtenders: 0, FortiSASE: 0')
+        responses['/dvmdb/adom/root/device'] = [{'name': 'gate'}]
+        gui_only = list(adoms_checks.check_adoms('root', section(FakeClient(responses))))
+        self.assertEqual(gui_only[0].summary, summary)
+        self.assertEqual(metrics(gui_only)['devices'], 1)
+
+    def test_adom_counts_without_license_or_connector(self):
+        """
+        Count unique ADOM devices without global license data or a connector.
+
+        Input:
+            None.
+
+        Output:
+            None. Checks that duplicate access devices count once and absent FortiSASE counts as zero.
+
+        """
+        client = FakeClient({
+            '/dvmdb/adom': [{'name': 'root'}],
+            '/dvmdb/adom/root/device': [{'name': name} for name in ('gate1', 'gate2', 'gate3')],
+            '/pm/config/adom/root/obj/wireless-controller/wtp': [
+                {'wtp-id': name} for name in ('ap1', 'ap2', 'ap3', 'ap4', 'ap4')],
+            '/pm/config/adom/root/obj/fsp/managed-switch': [{'switch-id': 'sw1'}],
+            '/pm/config/adom/root/obj/extension-controller/extender': [{'id': 'ext1'}],
+        })
+        client.api_token = 'test'
+        result = list(adoms_checks.check_adoms('root', section(client)))
+        self.assertEqual(states(result), [check_types.State.OK])
+        self.assertEqual(result[0].summary,
+                         'FortiGates: 3, FortiAPs: 4, FortiSwitches: 1, FortiExtenders: 1, FortiSASE: 0')
 
     def test_empty_adom_is_valid_zero(self):
         """
-        Verify empty ADOM is valid zero.
+        Verify zero counts for an empty ADOM.
 
         Input:
-            Test fixtures and mocks defined by this test case.
+            None.
 
         Output:
-            None; assertions fail if the expected behavior is not met.
+            None. Checks the original ADOM metric and all five device types.
+
         """
-        self.assertEqual(metrics(list(adoms_checks.check_adoms('empty', section()))), {'devices': 0})
+        self.assertEqual(metrics(list(adoms_checks.check_adoms('empty', section()))),
+                         {'devices': 0, 'fmg_fortigates': 0, 'fmg_fortiap': 0, 'fmg_fortiswitch': 0,
+                          'fmg_fortiextender': 0, 'fmg_fortisase': 0})
 
     def test_gui_service_discovery_preserves_admin_errors(self):
         """
         Keep GUI services discoverable when an administrator query fails.
 
         Input:
-            A failed GUI query in administrator mode.
+            None.
 
         Output:
-            GUI services remain discoverable for error reporting.
+            None. Verifies discovery of the three remaining GUI services.
+
         """
         for data in (section(), section(FakeClient({'login': 'denied'})),
                      section(FakeClient({'/gui/sys/license': 'HTTP 400',
                                          '/gui/sys/resource/realtime': 'HTTP 400'}))):
-            for module in (license_checks, managed_checks, support_checks, resources_checks):
+            for module in (license_checks, support_checks, resources_checks):
                 plugin = next(value for name, value in vars(module).items()
                               if name.startswith('check_plugin_'))
                 self.assertEqual(len(list(plugin.discovery_function(data))), 1)
@@ -711,7 +756,7 @@ class TransportTests(unittest.TestCase):
             None.
 
         Output:
-            None. Verifies token authentication without interface requests.
+            None. Verifies token authentication, device group collection and skipped GUI services.
 
         """
         client = self.client({})
@@ -747,14 +792,14 @@ class TransportTests(unittest.TestCase):
         client.opener = types.SimpleNamespace(open=respond)
         data = agent.collect(client, None, None)
         self.assertEqual(data['api']['errors'], [])
-        self.assertEqual(len(self.requests), 9)
+        self.assertEqual(len(self.requests), 10)
         self.assertIn('disabled', data['license'])
         self.assertIn('disabled', data['resources'])
         self.assertEqual([service.item for service in system_checks.discover_system(data)],
                          list(system_checks.SYSTEM_FIELDS))
         self.assertEqual([service.item for service in adoms_checks.discover_adoms(data)], ['root'])
         self.assertEqual(states(list(api_checks.check_api(data))), [check_types.State.OK])
-        for module in (license_checks, managed_checks, support_checks, resources_checks):
+        for module in (license_checks, support_checks, resources_checks):
             plugin = next(value for name, value in vars(module).items()
                           if name.startswith('check_plugin_'))
             self.assertEqual(list(plugin.discovery_function(data)), [])
@@ -783,7 +828,7 @@ class TransportTests(unittest.TestCase):
             None.
 
         Output:
-            None. Verifies token authentication without interface requests.
+            None. Verifies token authentication, device group collection and skipped GUI services.
 
         """
         client = self.client({'result': [{'status': {'code': -11, 'message': 'secret'}}]})
@@ -821,6 +866,27 @@ class TransportTests(unittest.TestCase):
         self.assertIsNone(client.session)
         self.assertEqual(json.loads(self.requests[-1].data)['params'][0]['url'], '/sys/logout')
         self.assertEqual(json.loads(self.requests[-1].data)['session'], 'session-test')
+
+    def test_sase_request_envelopes(self):
+        """
+        Verify the GUI device query and JSON-RPC scope for FortiSASE.
+
+        Input:
+            None.
+
+        Output:
+            None. Checks the serialized requests sent to the mocked API.
+
+        """
+        client = self.client({'result': [{'status': {'code': 0}, 'data': {}}]})
+        params = {'os_type': 29, 'fields': ['all', {'vdoms': ['all']}]}
+        url = '/gui/adoms/3/devices/items'
+        client.call(url, gui=True, method='getByOsType', gui_params=params)
+        self.assertEqual(json.loads(self.requests[-1].data),
+                         {'method': 'getByOsType', 'url': url, 'params': params})
+        scope = {'name': 'sase', 'vdom': 'root'}
+        client.call('/pm/config/adom/root/obj/fmg/sase-manager/status', scope=scope)
+        self.assertEqual(json.loads(self.requests[-1].data)['params'][0]['scope member'], scope)
 
     def test_gui_proxy_rejects_old_envelope_regression(self):
         """
@@ -1040,22 +1106,6 @@ class CheckTests(unittest.TestCase):
         self.assertEqual(common.number('0%'), 0)
         self.assertIsNone(common.count(1.5))
 
-    def test_missing_managed_device_count_is_unknown(self):
-        """
-        Verify missing managed device count is unknown.
-
-        Input:
-            Test fixtures and mocks defined by this test case.
-
-        Output:
-            None; assertions fail if the expected behavior is not met.
-        """
-        data = section()
-        del data['license']['data']['dev_num_count']['fap_cnt']
-        result = list(managed_checks.check_managed(data))
-        self.assertIn(check_types.State.UNKNOWN, states(result))
-        self.assertNotIn('fmg_fortiap', metrics(result))
-
     def test_resources_units_and_missing_used(self):
         """
         Verify resources units and missing used.
@@ -1101,81 +1151,223 @@ class CheckTests(unittest.TestCase):
         data['license']['data']['licenses']['FMWR']['txt'] = yesterday.isoformat()
         self.assertIn(check_types.State.CRIT, states(list(support_checks.check_support(params, data))))
 
+    def test_compact_system_info(self):
+        """
+        Verify System Summary discovery and serial numbers in the summary and details.
+
+        Input:
+            None.
+
+        Output:
+            None. Checks discovery, labeled summary and details, missing fields and API failures.
+
+        """
+        plugin = system_checks.check_plugin_fortimanager_system_info
+        self.assertEqual(plugin.service_name, 'FortiManager System Summary')
+        fields = {'Hostname': 'TEST-01', 'Platform Type': 'FMG-VM64', 'Serial Number': 'TEST123',
+                  'HA Mode': 'Stand Alone'}
+        data = section(FakeClient({'/sys/status': fields}))
+        self.assertEqual(len(list(plugin.discovery_function(data))), 1)
+        result, = plugin.check_function(data)
+        self.assertEqual(result.state, check_types.State.OK)
+        self.assertEqual(result.summary, 'Hostname: TEST-01, Platform Model: FMG-VM64, SN: TEST123, HA: Stand Alone')
+        self.assertEqual(result.details, 'Hostname: TEST-01\nPlatform Model: FMG-VM64\nSerial Number: TEST123\nHA Mode: Stand Alone')
+        del data['system']['data']['HA Mode']
+        partial, = plugin.check_function(data)
+        self.assertEqual(partial.summary, 'Hostname: TEST-01, Platform Model: FMG-VM64, SN: TEST123, HA: unavailable')
+        failed, = plugin.check_function(section(FakeClient({'/sys/status': 'denied'})))
+        self.assertEqual(failed.state, check_types.State.UNKNOWN)
+
+    def test_system_ha_serials(self):
+        """
+        Show distinct cluster serials in the summary and details and retain local data on HA query failure.
+
+        Input:
+            None.
+
+        Output:
+            None. Checks primary, secondary, standalone and restricted access responses.
+
+        """
+        ha = {'Primary': 'node-a, SN-A, 192.0.2.1',
+              'members': [{'Serial Number': 'SN-B', 'IP': '192.0.2.2'}]}
+        for mode, local in (('Primary', 'SN-A'), ('Secondary', 'SN-B')):
+            client = FakeClient({'/sys/status': {'HA Mode': mode, 'Serial Number': local},
+                                 '/sys/ha/status': ha})
+            data = section(client)
+            result, = system_checks.check_system_info(data)
+            self.assertEqual(result.state, check_types.State.OK)
+            for serial in ('SN-A', 'SN-B'):
+                self.assertEqual(result.details.count(serial), 1)
+                self.assertEqual(result.summary.count(serial), 1)
+            self.assertNotIn('192.0.2.', str(data['system']))
+        client = FakeClient({'/sys/status': {'HA Mode': 'Stand Alone', 'Serial Number': 'SN-A'}})
+        result, = system_checks.check_system_info(section(client))
+        self.assertIn('Serial Number: SN-A', result.details)
+        self.assertNotIn(('/sys/ha/status', {'verbose': True}), client.calls)
+        data = section(FakeClient({'/sys/status': {'HA Mode': 'Active-Passive', 'Serial Number': 'SN-A'},
+                                   '/sys/ha/status': 'denied'}))
+        result, = system_checks.check_system_info(data)
+        self.assertIn('Serial Number: SN-A', result.details)
+        self.assertIn('HA peer serial numbers: unavailable', result.details)
+
     def test_system_missing_data_is_unknown(self):
         """
-        Verify system missing data is unknown.
+        Check version monitoring and label discovery with missing system data.
 
         Input:
-            Test fixtures and mocks defined by this test case.
+            None.
 
         Output:
-            None; assertions fail if the expected behavior is not met.
+            None. Verifies UNKNOWN for a missing version and omission of unavailable labels.
+
         """
-        data = section()
-        del data['system']['data']['Hostname']
-        self.assertIn(check_types.State.UNKNOWN, states(list(system_checks.check_system('Hostname', data))))
+        data = section(FakeClient({'/sys/status': {'Hostname': ' ', 'Serial Number': None}}))
+        self.assertEqual(states(list(system_checks.check_system('Version', data))), [check_types.State.UNKNOWN])
+        with patch.object(api_checks, 'HostLabel', lambda key, value: (key, value)):
+            labels = dict(api_checks.host_labels_fortimanager(data))
+        self.assertNotIn('fortinet/hostname', labels)
+        self.assertNotIn('fortinet/serial_number', labels)
+
+    def test_system_version_and_identity_labels(self):
+        """
+        Keep version and platform labels without publishing hostname or serial number.
+
+        Input:
+            None.
+
+        Output:
+            None. Checks discovery, identity labels and version status during API failure.
+
+        """
+        data = section(FakeClient({'/sys/status': {
+            'Hostname': 'FMG-01', 'Serial Number': 'TEST123', 'HA Mode': 'Stand Alone',
+            'Platform Type': 'FMG-VM64', 'Version': 'v7.6.9'}}))
+        self.assertEqual([s.item for s in system_checks.discover_system(data)], ['Version'])
         self.assertEqual(states(list(system_checks.check_system('Version', data))), [check_types.State.OK])
-
-    def test_system_discovery_separate_services_and_capacity_metrics(self):
-        """
-        Verify system discovery separate services and capacity metrics.
-
-        Input:
-            Test fixtures and mocks defined by this test case.
-
-        Output:
-            None; assertions fail if the expected behavior is not met.
-        """
-        data = section()
-        self.assertEqual([s.item for s in system_checks.discover_system(data)], list(system_checks.SYSTEM_FIELDS))
-        for field in system_checks.SYSTEM_FIELDS:
-            self.assertEqual(set(states(list(system_checks.check_system(field, data)))), {check_types.State.OK})
-        self.assertEqual(metrics(list(system_checks.check_system('Max Number of Admin Domains', data))), {'fmg_max_adoms': 2})
-        self.assertEqual(metrics(list(system_checks.check_system('Max Number of Device Groups', data))), {'fmg_max_device_groups': 3})
+        with patch.object(api_checks, 'HostLabel', lambda key, value: (key, value)):
+            labels = dict(api_checks.host_labels_fortimanager(data))
+        self.assertNotIn('fortinet/hostname', labels)
+        self.assertNotIn('fortinet/serial_number', labels)
+        self.assertEqual(labels['fortinet/ha_mode'], 'standalone')
+        self.assertEqual(labels['fortinet/model'], 'FMG-VM')
+        self.assertEqual(labels['fortinet/deployment'], 'virtual')
+        self.assertEqual(labels['fortinet/version'], '7.6.9')
         failed = section(FakeClient({'/sys/status': 'HTTP 403'}))
-        self.assertEqual(len(list(system_checks.discover_system(failed))), 7)
-        self.assertIn(check_types.State.UNKNOWN, states(list(system_checks.check_system('Hostname', failed))))
+        self.assertEqual([s.item for s in system_checks.discover_system(failed)], ['Version'])
+        self.assertIn(check_types.State.UNKNOWN, states(list(system_checks.check_system('Version', failed))))
         self.assertIn(check_types.State.UNKNOWN, states(list(system_checks.check_system(None, data))))
 
-    def test_fortimanager_76_license_managed_and_support(self):
+    def test_device_group_capacity(self):
         """
-        Verify FortiManager 76 license managed and support.
+        Verify global usage including groups in excluded ADOMs.
 
         Input:
-            Test fixtures and mocks defined by this test case.
+            None.
 
         Output:
-            None; assertions fail if the expected behavior is not met.
+            None. Checks default rule behavior, formatted utilization, metrics and incomplete responses.
+
+        """
+        plugin = system_checks.check_plugin_fortimanager_device_groups
+        self.assertEqual(plugin.service_name, 'FortiManager Device Groups')
+        groups = {'/dvmdb/adom/empty/group': [{'name': 'west', 'type': 'normal'}],
+                  '/dvmdb/adom/production%20%2F%207.4/group': [
+                      {'name': 'west', 'type': 'normal'}, {'name': 'All_FortiGate', 'type': 'default'}]}
+        data = agent.collect(FakeClient(groups), 'user', 'password', ['empty'])
+        self.assertEqual(len(list(plugin.discovery_function(data))), 1)
+        result = list(plugin.check_function(plugin.check_default_parameters, data))
+        self.assertEqual(result[0].summary, 'Used: 2, Maximum: 3, Free: 1, Utilization: 66.67%')
+        self.assertEqual(states(result), [check_types.State.OK])
+        self.assertEqual(metrics(result), {'fmg_device_groups': 2, 'fmg_max_device_groups': 3,
+                                           'fmg_free_device_groups': 1, 'fmg_device_groups_utilization': 200 / 3})
+        empty = list(plugin.check_function(plugin.check_default_parameters, section()))
+        self.assertEqual(empty[0].summary, 'Used: 0, Maximum: 3, Free: 3, Utilization: 0.00%')
+        for overrides in ({'/dvmdb/adom/empty/group': 'denied'}, {'/dvmdb/adom': 'timeout'},
+                          {'/sys/status': {'Max Number of Device Groups': 0}}, {'/sys/status': 'timeout'}):
+            result = list(plugin.check_function(plugin.check_default_parameters, section(FakeClient(overrides))))
+            self.assertEqual(states(result), [check_types.State.UNKNOWN])
+            self.assertNotIn('fmg_device_groups_utilization', metrics(result))
+
+    def test_device_groups_full_state(self):
+        """
+        Apply the configured state only when no device group capacity remains.
+
+        Input:
+            None.
+
+        Output:
+            None. Checks the default, all three choices, overflow and recovery.
+
+        """
+        plugin = system_checks.check_plugin_fortimanager_device_groups
+        self.assertEqual(plugin.check_ruleset_name, 'fortimanager_device_groups')
+        self.assertEqual(plugin.check_default_parameters, {'full_state': 'ok'})
+        data = section()
+        for choice, expected in (('ok', check_types.State.OK), ('warn', check_types.State.WARN),
+                                 ('crit', check_types.State.CRIT)):
+            for used in (3, 4, 2):
+                data['device_groups']['data']['used'] = used
+                result = list(plugin.check_function({'full_state': choice}, data))
+                self.assertEqual(states(result), [expected if used >= 3 else check_types.State.OK])
+                self.assertEqual(metrics(result)['fmg_free_device_groups'], max(0, 3 - used))
+
+    def test_only_per_adom_device_services(self):
+        """
+        Retain per-ADOM device discovery without the global count service.
+
+        Input:
+            None.
+
+        Output:
+            None. Checks service names and the absence of the global count metric.
+
+        """
+        data = section()
+        plugin = adoms_checks.check_plugin_fortimanager_adoms
+        items = [service.item for service in plugin.discovery_function(data)]
+        self.assertEqual([plugin.service_name % item for item in items],
+                         ['FortiManager ADOM empty Devices', 'FortiManager ADOM production / 7.4 Devices'])
+        self.assertFalse(hasattr(adoms_checks, 'check_plugin_fortimanager_adom'))
+        for item in items:
+            self.assertNotIn('fmg_adoms', metrics(list(plugin.check_function(item, data))))
+
+    def test_fortimanager_76_license_and_support(self):
+        """
+        Verify FortiManager 76 license and support.
+
+        Input:
+            None.
+
+        Output:
+            None. Checks the expected service states and metrics.
+
         """
         data = section(FakeClient({'/gui/sys/license': LICENSE_76}))
         result = list(license_checks.check_license({'levels': ('fixed', (80, 90))}, data))
         self.assertEqual(metrics(result), {'used_devices': 3, 'licensed_devices': 3,
                                            'free_devices': 0, 'utilization_percent': 100})
         self.assertIn(check_types.State.CRIT, states(result))
-        managed = list(managed_checks.check_managed(data))
-        self.assertEqual(set(states(managed)), {check_types.State.OK})
-        self.assertEqual(metrics(managed), {'fmg_fortigates': 3, 'fmg_fortiap': 4, 'fmg_fortiswitch': 1})
         support = list(support_checks.check_support(support_checks.check_plugin_fortimanager_support.check_default_parameters, data))
         self.assertEqual(set(states(support)), {check_types.State.OK})
         self.assertEqual(metrics(support)['fmg_support_days'],
                          (datetime(2028, 6, 14).date() - datetime.now(timezone.utc).date()).days)
 
-    def test_support_fmwr_preferred_and_bad_optional_count_not_hidden(self):
+    def test_support_fmwr_preferred(self):
         """
-        Verify support fmwr preferred and bad optional count not hidden.
+        Verify that FMWR takes precedence when checking support.
 
         Input:
-            Test fixtures and mocks defined by this test case.
+            None.
 
         Output:
-            None; assertions fail if the expected behavior is not met.
+            None. Checks that expired firmware support is critical.
+
         """
         data = section(FakeClient({'/gui/sys/license': LICENSE_76}))
         data['license']['data']['licenses']['FMWR'] = {'status': 'expired', 'txt': 'Expires 2020-01-01'}
         support = list(support_checks.check_support(support_checks.check_plugin_fortimanager_support.check_default_parameters, data))
         self.assertIn(check_types.State.CRIT, states(support))
-        data['license']['data']['dev_num_count']['fex_cnt'] = {'val': None}
-        self.assertIn(check_types.State.UNKNOWN, states(list(managed_checks.check_managed(data))))
 
 
 class IntegrationTests(unittest.TestCase):
@@ -1379,12 +1571,13 @@ class IntegrationTests(unittest.TestCase):
             None.
 
         Output:
-            None. Verifies unique registrations including the local interface check.
+            None. Verifies distinct registrations for the system overview, device groups, per-ADOM devices and connectors.
 
         """
         expected = {
             'fortimanager_interfaces', 'fortimanager_api', 'fortimanager_system', 'fortimanager_license',
-            'fortimanager_managed', 'fortimanager_adoms', 'fortimanager_support',
+            'fortimanager_system_info',
+            'fortimanager_device_groups', 'fortimanager_adoms', 'fortimanager_support', 'fortimanager_sase',
             'fortimanager_resources',
         }
         registrations = [
@@ -1560,6 +1753,100 @@ class InventoryTests(unittest.TestCase):
     Output:
         An InventoryTests instance for the selected test.
     """
+    def test_sase_connections_per_adom(self):
+        """
+        Check independent connector states for ADOMs with identical connector names.
+
+        Input:
+            None.
+
+        Output:
+            None. Verifies discovery, state changes and independence from SPA hub data.
+
+        """
+        responses = {'/dvmdb/adom': [{'name': 'root', 'oid': 3}, {'name': 'branch'}, {'name': 'empty'}],
+                     '/dvmdb/adom/root/device': [],
+                     '/dvmdb/adom/branch/device': [{'name': 'same', 'os_type': 29, 'conn_status': 'down'}],
+                     '/pm/config/adom/branch/obj/fmg/sase-manager/status': {'spa-hubs': 5}}
+        device = {'name': 'same', 'os_type': 29, 'conn': {'status': 1}, 'connection': {'conn': 1}}
+        responses['/gui/adoms/3/devices/items'] = {'byId': {'186': device}}
+        data = section(FakeClient(responses))
+        self.assertEqual([s.item for s in adoms_checks.discover_sase(data)], ['branch', 'root'])
+        for item, state, summary in [('root', check_types.State.OK, 'Connection: Up'),
+                                     ('branch', check_types.State.CRIT, 'Connection: Down')]:
+            result, = adoms_checks.check_sase(item, data)
+            self.assertEqual((result.state, result.summary), (state, summary))
+        for status, expected in [(2, check_types.State.CRIT), ('up', check_types.State.OK),
+                                 (0, check_types.State.UNKNOWN), (True, check_types.State.UNKNOWN),
+                                 (None, check_types.State.UNKNOWN)]:
+            device['conn']['status'] = device['connection']['conn'] = status
+            result, = adoms_checks.check_sase('root', section(FakeClient(responses)))
+            self.assertEqual(result.state, expected)
+        device['conn']['status'], device['connection']['conn'] = 1, 2
+        result, = adoms_checks.check_sase('root', section(FakeClient(responses)))
+        self.assertEqual(result.state, check_types.State.UNKNOWN)
+        responses['/gui/adoms/3/devices/items'] = 'timeout'
+        result, = adoms_checks.check_sase('root', section(FakeClient(responses)))
+        self.assertEqual(result.state, check_types.State.UNKNOWN)
+
+    def test_sase_inventory(self):
+        """
+        Verify connector discovery, scoped status data and partial inventory.
+
+        Input:
+            None.
+
+        Output:
+            None. Checks the inventory path, the six retained fields and fallback after a status error.
+
+        """
+        name = 'Connector_to_FortiSASE'
+        gui = '/gui/adoms/3/devices/items'
+        status = '/pm/config/adom/root/obj/fmg/sase-manager/status'
+        responses = {
+            '/dvmdb/adom': [{'name': 'root', 'oid': 3}],
+            '/dvmdb/adom/root/device': [{'name': name}],
+            gui: {'allIds': ['186'], 'byId': {'186': {
+                'name': name, 'os_type': 29, 'platform_str': 'FortiSASE-Generic',
+                'firmware': 'FortiSASE 7.4.13,build6958 (GA)', 'vdoms': [{'name': 'root'}]}}},
+            status: {'sase-version': '26.4.1', 'forticlient-ver': '7.4.9', 'ems-serial': 'TEST',
+                     'forticloud-id': 123, 'license-type': 0, 'spa-hubs': 1, 'oid': 42},
+        }
+        client = FakeClient(responses)
+        row, = inventory_checks.inventory_fortimanager(section(client))
+        self.assertEqual(row.path, ['software', 'applications', 'fortimanager', 'root', 'FortiSASE', name])
+        self.assertEqual(row.inventory_attributes, {
+            'firmware': 'FortiSASE 7.4.13,build6958 (GA)',
+            'sase_version': '26.4.1', 'forticlient_version': '7.4.9', 'ems_serial': 'TEST',
+            'forticloud_id': '123', 'spa_hubs': '1'})
+        self.assertIn((status, {'scope': {'name': name, 'vdom': 'root'}}), client.calls)
+        responses[status] = 'denied'
+        partial, = inventory_checks.inventory_fortimanager(section(FakeClient(responses)))
+        self.assertEqual(set(partial.inventory_attributes), {'firmware'})
+
+    def test_sase_token_inventory(self):
+        """
+        Discover a connector through DVMDB without a GUI session.
+
+        Input:
+            None.
+
+        Output:
+            None. Checks that the agent uses the device VDOM and avoids GUI calls.
+
+        """
+        status = '/pm/config/adom/branch/obj/fmg/sase-manager/status'
+        client = FakeClient({
+            '/dvmdb/adom': [{'name': 'branch', 'oid': 7}],
+            '/dvmdb/adom/branch/device': [{'name': 'sase', 'os_type': 29, 'vdom': [{'name': 'edge'}]}],
+            status: {'spa-hubs': 0},
+        })
+        client.api_token = 'test'
+        row, = inventory_checks.inventory_fortimanager(section(client))
+        self.assertEqual(row.path[-3:], ['branch', 'FortiSASE', 'sase'])
+        self.assertEqual(row.inventory_attributes, {'spa_hubs': '0'})
+        self.assertIn((status, {'scope': {'name': 'sase', 'vdom': 'edge'}}), client.calls)
+
     def test_inventory_keeps_adom_parent_and_distinct_serials(self):
         """
         Keep devices with different serial numbers distinct under their parent ADOM.

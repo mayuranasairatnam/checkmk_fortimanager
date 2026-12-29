@@ -109,7 +109,7 @@ class Client:
         self.session = None
         self.request_id = 0
 
-    def call(self, url, method='get', data=None, gui=False, require_data=True, scope=None, *, verbose=False):
+    def call(self, url, method='get', data=None, gui=False, require_data=True, scope=None, *, verbose=False, gui_params=None):
         """
         Validate JSON-RPC and GUI responses including wrapped interface lists.
 
@@ -120,7 +120,8 @@ class Client:
             gui: Whether to use the GUI proxy envelope and session cookie.
             require_data: Whether a response without data is an error.
             scope: Optional FortiManager scope members for a JSON-RPC request.
-            verbose: Request readable enumeration values for local interface configuration.
+            gui_params: Optional parameters for a flat GUI proxy request.
+            verbose: Request readable enumeration values for interfaces and device group types.
 
         Output:
             Decoded result data; raises APIError for transport, status or response errors.
@@ -135,6 +136,8 @@ class Client:
         # flatui_proxy accepts the GUI's flat envelope, not JSON-RPC params.
         body = {'method': method, **param} if gui else {
             'id': self.request_id, 'method': method, 'params': [param]}
+        if gui and gui_params is not None:
+            body['params'] = gui_params
         if verbose and not gui:
             body['verbose'] = 1
         headers = {'Content-Type': 'application/json', 'Accept': 'application/json'}
@@ -258,7 +261,7 @@ def list_data(data):
     return data
 
 
-SYSTEM_KEYS = ('HA Mode', 'Hostname', 'Max Number of Admin Domains',
+SYSTEM_KEYS = ('HA Mode', 'Hostname',
                'Max Number of Device Groups', 'Platform Type', 'Serial Number', 'Version')
 
 
@@ -268,6 +271,74 @@ ACCESS_ENDPOINTS = {
     'fortiswitch': 'fsp/managed-switch',
     'fortiextender': 'extension-controller/extender',
 }
+
+
+def collect_sase(client, adom, devices, inventory, token_mode):
+    """
+    Merge FortiSASE device records and collect scoped connector details.
+
+    Input:
+        client: Authenticated FortiManager client.
+        adom: ADOM record with its name and optional numeric object ID.
+        devices: Managed devices returned by DVMDB.
+        inventory: Inventory dictionary for this ADOM.
+        token_mode: Whether authentication excludes GUI proxy calls.
+
+    Output:
+        None. Stores connection states, firmware and selected status fields in inventory.
+        Also records remaining devices and partial errors.
+
+    """
+    connectors = {d['name']: d for d in devices if isinstance(d.get('name'), str) and d['name']
+                  and (str(d.get('os_type')) == '29' or d.get('platform_str') == 'FortiSASE-Generic')}
+    oid = str(adom.get('oid', ''))
+    if not token_mode and oid.isdecimal():
+        try:
+            response = object_data(client.call(
+                f'/gui/adoms/{oid}/devices/items', method='getByOsType', gui=True,
+                gui_params={'os_type': 29, 'fields': ['all', {'vdoms': ['all']}]}))
+            records = response.get('byId')
+            if not isinstance(records, dict):
+                raise APIError('Invalid FortiSASE device list')
+            for record in records.values():
+                if not isinstance(record, dict) or str(record.get('os_type')) != '29':
+                    continue
+                name = record.get('name')
+                if isinstance(name, str) and name:
+                    connectors[name] = {**connectors.get(name, {}), **record}
+        except APIError as exc:
+            inventory.setdefault('status_errors', {})['fortisase'] = str(exc)
+    inventory['devices'] = [inventory_device(d) for d in devices if str(d.get('name')) not in connectors]
+    for name, device in connectors.items():
+        signals = [device.get('conn_status')]
+        for field, key in (('conn', 'status'), ('connection', 'conn')):
+            record = device.get(field)
+            if isinstance(record, dict):
+                signals.append(record.get(key))
+        states = {'1': 'up', '2': 'down', 'up': 'up', 'down': 'down'}
+        reported = {states.get(str(value).strip().lower()) for value in signals if value is not None}
+        inventory.setdefault('sase_connections', {})[name] = reported.pop() if len(reported) == 1 else None
+        values = {}
+        firmware = device.get('firmware')
+        if isinstance(firmware, str) and firmware:
+            values['firmware'] = firmware
+        vdoms = device.get('vdoms') or device.get('vdom')
+        vdom = device.get('mgmt_vdom') or 'root'
+        if isinstance(vdoms, list) and len(vdoms) == 1 and isinstance(vdoms[0], dict):
+            vdom = vdoms[0].get('vdom') or vdoms[0].get('name') or vdom
+        try:
+            status = object_data(client.call(
+                '/pm/config/adom/' + quote(adom['name'], safe='') + '/obj/fmg/sase-manager/status',
+                scope={'name': name, 'vdom': vdom}))
+            for key in ('sase-version', 'forticlient-ver', 'ems-serial', 'forticloud-id', 'spa-hubs'):
+                value = status.get(key)
+                if isinstance(value, (str, int)) and not isinstance(value, bool) and value != '':
+                    dest = 'forticlient_version' if key == 'forticlient-ver' else key.replace('-', '_')
+                    values[dest] = str(value)
+        except APIError as exc:
+            inventory.setdefault('status_errors', {})['fortisase:' + name] = str(exc)
+        if values:
+            inventory.setdefault('fortisase', {})[name] = values
 
 
 def inventory_device(device):
@@ -525,18 +596,49 @@ def collect_interfaces(client):
     return {'data': ports, 'sampled': time.time(), 'errors': errors}
 
 
+def ha_peer_serials(client, local_serial):
+    """
+    Extract distinct remote appliance serial numbers from the FortiManager HA status.
+
+    Input:
+        client: Authenticated FortiManager API client.
+        local_serial: Local serial number from system status to exclude from the peer list.
+
+    Output:
+        Sorted peer serial numbers or an empty list when HA data is unavailable.
+
+    """
+    try:
+        ha = object_data(client.call('/sys/ha/status', verbose=True))
+    except APIError:
+        return []
+    serials = set()
+    primary = ha.get('Primary')
+    if isinstance(primary, str):
+        parts = primary.split(',')
+        if len(parts) >= 2:
+            serials.add(parts[1].strip())
+    members = ha.get('members')
+    if isinstance(members, list):
+        for member in members:
+            serial = member.get('Serial Number') if isinstance(member, dict) else None
+            if isinstance(serial, str):
+                serials.add(serial.strip())
+    return sorted(serials - {'', str(local_serial).strip()})
+
+
 def collect(client, user, password, exclude_adoms=()):
     """
-    Collect interface and monitoring data while preserving partial failures and closing the session.
+    Collect monitoring and inventory data including HA peer serials and close the session.
 
     Input:
         client: Client used to obtain API or SSH data.
         user: Account name used for authentication.
         password: Password used for authentication.
-        exclude_adoms: Exact ADOM names to omit from device queries and discovery.
+        exclude_adoms: Skip device discovery for these ADOMs but include their groups.
 
     Output:
-        Section dictionary with API diagnostics and local interfaces only for admin sessions.
+        Section dictionary with global group usage, ADOM inventory, license totals and diagnostics.
 
     """
     token_mode = bool(getattr(client, 'api_token', None))
@@ -556,8 +658,11 @@ def collect(client, user, password, exclude_adoms=()):
                 data = object_data(client.call(url, gui=gui))
                 if key == 'system':
                     data = {k: data[k] for k in SYSTEM_KEYS if k in data}
+                    mode = '-'.join(str(data.get('HA Mode') or '').lower().split())
+                    if mode not in ('', '0', 'standalone', 'stand-alone', 'disabled', 'unknown'):
+                        data['ha_peer_serials'] = ha_peer_serials(client, data.get('Serial Number'))
                 elif key == 'license':
-                    data = {k: data[k] for k in ('current_num_dev', 'max_num_dev', 'dev_num_count', 'licenses') if k in data}
+                    data = {k: data[k] for k in ('current_num_dev', 'max_num_dev', 'licenses') if k in data}
                 else:
                     data = {k: data[k] for k in ('cpu_avg', 'disk', 'memory', 'memory_used', 'memory_total') if k in data}
                 section[key] = {'data': data}
@@ -571,16 +676,31 @@ def collect(client, user, password, exclude_adoms=()):
             names = [entry.get('name') for entry in adoms]
             if any(not isinstance(name, str) or not name for name in names) or len(set(names)) != len(names):
                 raise APIError('Invalid or duplicate ADOM name in API response')
+            try:
+                used = 0
+                for name in names:
+                    groups = list_data(client.call('/dvmdb/adom/' + quote(name, safe='') + '/group', verbose=True))
+                    for group in groups:
+                        kind = group.get('type')
+                        if kind not in ('normal', 'default', 'auto', 'cluster', 'fabric'):
+                            raise APIError(f'Unknown device group type in ADOM {name}')
+                        if kind == 'normal':
+                            used += 1
+                section['device_groups'] = {'data': {'used': used}}
+            except APIError as exc:
+                section['device_groups'] = {'error': str(exc)}
             excluded = sorted(set(names).intersection(exclude_adoms))
             section['adoms'] = {'data': {}, 'excluded': excluded}
-            for name in names:
+            for adom in adoms:
+                name = adom['name']
                 if name in excluded:
                     continue
                 try:
                     devices = list_data(client.call('/dvmdb/adom/' + quote(name, safe='') + '/device'))
                     section['adoms']['data'][name] = {'count': len(devices)}
                     inventory = section.setdefault('inventory', {})
-                    inventory[name] = {'devices': [inventory_device(device) for device in devices], 'access': {}}
+                    inventory[name] = {'access': {}}
+                    collect_sase(client, adom, devices, inventory[name], token_mode)
                     for kind, endpoint in ACCESS_ENDPOINTS.items():
                         try:
                             objects = list_data(client.call(

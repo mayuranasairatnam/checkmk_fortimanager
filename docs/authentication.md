@@ -1,6 +1,6 @@
 # Authentication and API access
 
-[← README](../README.md) · [Installation](installation.md) · [Monitoring](monitoring.md) · [Development](development.md)
+[← README](../README.md) · [Installation](installation.md) · [Monitoring](monitoring.md) · [Inventory](inventory.md) · [Development](development.md)
 
 ## Required account and permissions
 
@@ -10,6 +10,13 @@ endpoints. Restricted profiles may deny GUI proxy access, which is reported
 as an error.
 
 For supported services, see the [Admin user / API user comparison](../README.md#authentication-methods).
+
+### Device group access
+
+For both authentication modes, grant read access to `/dvmdb/adom/<ADOM>/group`
+in every ADOM. The agent makes one extra request per visible ADOM, including
+excluded ADOMs, to calculate [global usage](monitoring.md#device-groups).
+An ADOM hidden from the account cannot contribute to the total.
 
 ## Authentication methods
 
@@ -38,13 +45,14 @@ Checkmk server, JSON API read access and access to all monitored ADOMs. See
 
 API user mode does not query any `/gui/sys/` endpoints or the GUI proxy.
 It monitors system information and ADOM device counts through JSON-RPC.
-**FortiManager Device License**, **FortiManager Managed Devices**,
+It can also monitor FortiSASE connections when DVMDB supplies the connector and its state.
+**FortiManager Device License**,
 **FortiManager Resources** and **FortiManager Support** are not discovered in
 this mode. Skipping these queries does not produce an API error. Admin user
 mode continues to collect all services, including GUI proxy data.
 
 After switching an existing host to API user, activate changes, rescan the host
-and choose **Remove vanished services** to remove those four services. Until
+and choose **Remove vanished services** to remove those three services. Until
 removed, previously monitored services report that GUI endpoints are unavailable
 with API token authentication.
 
@@ -82,6 +90,18 @@ requests logout in its `finally` block, and `Client.logout()` clears the local
 session even if the logout request fails. A failed login stops data collection
 and appears in the API service and affected monitoring services.
 
+### FortiSASE access and request timing
+
+Both authentication modes read `/dvmdb/adom/<ADOM>/device`. Admin sessions also
+query `/gui/adoms/<ID>/devices/items` with OS type 29 when the ADOM ID is available.
+For the [additional inventory fields](inventory.md#fortisase-connectors), allow
+read access to `/pm/config/adom/<ADOM>/obj/fmg/sase-manager/status`.
+The agent requests this resource once per connector using its name and VDOM.
+
+The timeout applies per request. Allow time for sequential ADOM queries,
+interface collection and [inventory lookups](inventory.md#collection-and-troubleshooting)
+when setting the Checkmk data source time limit.
+
 ## API endpoints
 
 Only **Admin user** queries `/cli/global/system/interface` and `/gui/sys/faceplate`.
@@ -117,7 +137,7 @@ under [Tested environments](../README.md#tested-environments). For UNKNOWN state
 check the API service, account permissions and response fields first. Invalid
 values are not replaced with fabricated zeros.
 
-## Error handling and password protection
+## Error handling and credential protection
 
 - Configure the authentication method and password or token in the FortiManager
   rule (plus a username for Admin user). Checkmk supplies the secret to the
@@ -147,8 +167,3 @@ exclusion list before changing thresholds.
   firmware using pagination requires collector adjustments.
 - In Admin user mode, logout runs in `finally`. A logout failure is reported by the API service;
   the server-side session cannot be guaranteed closed without a response.
-
-The timeout applies per request. An Admin user run makes
-`6 + number of monitored ADOMs` requests, including login and logout. An API user
-run makes `2 + number of monitored ADOMs` requests. Allow for this in the Checkmk data source
-time limit when monitoring many ADOMs.

@@ -10,7 +10,6 @@
       "fortimanager/agent_based/fortimanager_interfaces.py",
       "fortimanager/agent_based/fortimanager_inventory.py",
       "fortimanager/agent_based/fortimanager_license.py",
-      "fortimanager/agent_based/fortimanager_managed.py",
       "fortimanager/agent_based/fortimanager_resources.py",
       "fortimanager/agent_based/fortimanager_support.py",
       "fortimanager/agent_based/fortimanager_system.py",

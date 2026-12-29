@@ -10,7 +10,6 @@ from . import fortimanager_adoms as _adoms
 from . import fortimanager_api as _api
 from . import fortimanager_interfaces as _interfaces
 from . import fortimanager_license as _license
-from . import fortimanager_managed as _managed
 from . import fortimanager_resources as _resources
 from . import fortimanager_support as _support
 from . import fortimanager_system as _system
@@ -25,22 +24,27 @@ _EXPORTS = {
     'SYSTEM_FIELDS': _system.SYSTEM_FIELDS,
     'agent_section_fortimanager': _api.agent_section_fortimanager,
     'check_adoms': _adoms.check_adoms,
+    'check_sase': _adoms.check_sase,
     'check_api': _api.check_api,
     'host_labels_fortimanager': _api.host_labels_fortimanager,
     'check_license': _license.check_license,
-    'check_managed': _managed.check_managed,
     'check_plugin_fortimanager_adoms': _adoms.check_plugin_fortimanager_adoms,
+    'check_plugin_fortimanager_sase': _adoms.check_plugin_fortimanager_sase,
     'check_plugin_fortimanager_api': _api.check_plugin_fortimanager_api,
     'check_plugin_fortimanager_license': _license.check_plugin_fortimanager_license,
-    'check_plugin_fortimanager_managed': _managed.check_plugin_fortimanager_managed,
     'check_plugin_fortimanager_resources': _resources.check_plugin_fortimanager_resources,
     'check_plugin_fortimanager_support': _support.check_plugin_fortimanager_support,
     'check_plugin_fortimanager_system': _system.check_plugin_fortimanager_system,
     'check_resources': _resources.check_resources,
     'check_support': _support.check_support,
+    'check_device_groups': _system.check_device_groups,
+    'check_plugin_fortimanager_device_groups': _system.check_plugin_fortimanager_device_groups,
+    'check_system_info': _system.check_system_info,
+    'check_plugin_fortimanager_system_info': _system.check_plugin_fortimanager_system_info,
     'check_system': _system.check_system,
     'count': _common.count,
     'discover_adoms': _adoms.discover_adoms,
+    'discover_sase': _adoms.discover_sase,
     'discover_single': _common.discover_single,
     'discover_license': _common.discover_license,
     'discover_resources': _common.discover_resources,

@@ -6,15 +6,14 @@
 
 ---
 
-Author: **Mayuran Asairatnam** · Package: **check_fortimanager** · Version: **1.0.4**
+Author: **Mayuran Asairatnam** · Package: **check_fortimanager** · Version: **1.0.5**
 
-Monitor FortiManager through a native Checkmk special agent. No agent needs to
-be installed on the appliance. Choose **Admin user** for all supported services
-or **API user** for system information and ADOM device counts using an API token.
+Monitor FortiManager with a native Checkmk special agent.
+The agent runs on the Checkmk server and queries the FortiManager JSON-RPC API over HTTPS.
 
 ## Monitoring scope
 
-Track system information, local interfaces, API health and device counts per ADOM. Admin user mode also reports license utilization, managed devices, resources and support status.
+Track system information, local interfaces, API health and device counts per ADOM. Admin user mode also reports license utilization, resources and support status.
 
 ## Authentication methods
 
@@ -26,21 +25,17 @@ Track system information, local interfaces, API health and device counts per ADO
 | Inbound and outbound traffic graphs | After two byte counter samples | Not collected |
 | Interface utilization (%) | With traffic rates and a numeric faceplate speed | Not collected |
 | RX and TX packet rates | With packet counters | Not collected |
-| FortiManager System Hostname | Yes | Yes |
+| FortiManager System Summary — hostname, platform model and HA mode with local and peer serial numbers in the summary and details | Yes | Yes |
 | FortiManager System Version | Yes | Yes |
-| FortiManager System Serial Number | Yes | Yes |
-| FortiManager System Platform Type | Yes | Yes |
-| FortiManager System HA Mode | Yes | Yes |
-| FortiManager System Max Number of Admin Domains | Yes | Yes |
-| FortiManager System Max Number of Device Groups | Yes | Yes |
-| FortiManager ADOM &lt;Name&gt; Devices — device count per ADOM | Yes | Yes |
+| FortiManager Device Groups — used, maximum, free, utilization and configurable state at full capacity | Yes | Yes |
+| FortiManager FortiSASE Fabric Connector &lt;ADOM&gt; — management connection | Yes | Yes |
+| FortiManager ADOM &lt;Name&gt; Devices — FortiGates, FortiAPs, FortiSwitches, FortiExtenders and FortiSASE connectors | Yes | Yes |
 | FortiManager API — query status | Yes | Yes |
 | FortiManager Device License | Yes | Not collected |
-| FortiManager Managed Devices — counts by device type | Yes | Not collected |
 | FortiManager Resources — CPU, memory and disk | Yes | Not collected |
 | FortiManager Support — status and expiration | Yes | Not collected |
 | ADOM exclusions | Yes | Yes |
-| Graphs for collected metrics | Yes | Yes; system capacity and ADOM counts |
+| Graphs for collected metrics | Yes | Yes; device group utilization and per-ADOM device counts |
 | Session login / logout | Yes | No; Bearer token |
 | `/gui/sys/` queries through the GUI proxy | Yes | No |
 
@@ -50,7 +45,7 @@ for calculating utilization. MAC addresses and duplex appear only when the
 appliance reports them. **API user** skips interface collection and discovery.
 See [interface monitoring](docs/monitoring.md#monitoring-scope-and-services).
 
-API user mode skips GUI queries and does not discover the four dependent
+API user mode skips GUI queries and does not discover the three dependent
 services. After switching an existing host to **API user**, run **Rescan →
 Remove vanished services** to remove them. The [authentication guide](docs/authentication.md)
 explains credentials, permissions and session handling.
@@ -68,6 +63,11 @@ See [installation](docs/installation.md) for the exact fields and defaults,
 [monitoring](docs/monitoring.md) for services and thresholds.
 
 Compare the discovered ADOMs and device counts with FortiManager.
+When upgrading to 1.0.5, rescan the host and replace the vanished **FortiManager System Max Number of Device Groups**
+service with [FortiManager Device Groups](docs/monitoring.md#device-groups).
+Remove the vanished HA Mode, Hostname, Platform Type and Serial Number services.
+Remove the vanished **FortiManager ADOM** service. Keep the individual ADOM device services.
+Accept **FortiManager System Summary**, refresh [host labels](docs/monitoring.md#host-labels) and activate the changes.
 
 ## Compatibility and validation
 
@@ -90,6 +90,7 @@ Compare the discovered ADOMs and device counts with FortiManager.
 | [Installation](docs/installation.md) | Host setup, connection settings, discovery and ADOM exclusions |
 | [Authentication and API access](docs/authentication.md) | Admin/API users, permissions, endpoints, credential protection and errors |
 | [Monitoring reference](docs/monitoring.md) | Services, metrics, thresholds, license calculations and graphs |
+| [HW/SW inventory](docs/inventory.md) | FortiSASE connectors, managed devices and access devices by ADOM |
 | [Development](docs/development.md) | Source layout, offline tests, MKP builds and CI releases |
 
 ## Contributing and license

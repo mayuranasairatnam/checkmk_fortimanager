@@ -1,6 +1,6 @@
 # FortiManager inventory
 
-[← README](../README.md) · [Installation](installation.md) · [Authentication](authentication.md) · [Monitoring](monitoring.md)
+[← README](../README.md) · [Installation](installation.md) · [Authentication](authentication.md) · [Monitoring](monitoring.md) · [Development](development.md)
 
 The HW/SW inventory shows FortiManager devices under **Software > Applications > Fortimanager**, grouped by ADOM and FortiGate. FortiAPs, FortiSwitches, FortiExtenders and cluster members appear beneath their associated device when FortiManager provides the necessary information. Access devices without a reported parent appear under **Unassigned**.
 
@@ -35,9 +35,24 @@ version if needed. It omits the version when no usable value exists.
 For serial numbers starting with `FXE11F`, a missing model or the generic
 `E11F` or `FortiExtender-E11F` label maps to `FortiExtender-101F-EA`.
 
+## FortiSASE connectors
+
+For a connector named `Connector_to_FortiSASE` in the `root` ADOM, open
+**Software > Applications > Fortimanager > root > FortiSASE > Connector_to_FortiSASE**.
+
+| Source | Inventory fields |
+| --- | --- |
+| Device record | Firmware |
+| Scoped connector status | SASE version, FortiClient version, EMS serial, FortiCloud ID and SPA hubs |
+
+The agent preserves zero values and omits unavailable fields. If the status query fails,
+firmware remains visible when supplied by the device record.
+The [connection service](monitoring.md#fortisase-fabric-connector) uses the device
+record independently of the SPA hub count.
+
 ## Collection and troubleshooting
 
-In addition to the device list, the agent makes up to six read-only requests
+For FortiAP, FortiSwitch and FortiExtender, the agent makes up to six read-only requests
 per monitored ADOM for configuration and cached controller status, two per
 device type. FortiAP may require one additional platform lookup per ADOM.
 In **Admin user** mode, the agent can also query the GUI platform catalog

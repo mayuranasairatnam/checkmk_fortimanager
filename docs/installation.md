@@ -1,6 +1,6 @@
 # Installation and configuration
 
-[← README](../README.md) · [Installation](installation.md) · [Authentication](authentication.md) · [Monitoring](monitoring.md) · [Development](development.md)
+[← README](../README.md) · [Authentication](authentication.md) · [Monitoring](monitoring.md) · [Inventory](inventory.md) · [Development](development.md)
 
 ## Requirements
 
@@ -89,9 +89,10 @@ Names absent from the appliance have no effect. Other visible ADOMs, including
 
 Exclusions apply to ADOM-specific collection and discovery. The collector
 records which configured names matched the returned ADOM list. Global system,
-license, managed-device, support and resource measurements continue to describe
+license, support and resource measurements continue to describe
 the whole appliance; their values are not reduced by the exclusion list.
 
+The global Device Groups service still queries group lists in excluded ADOMs.
 Excluded ADOMs receive no device-list query and no ADOM device-count service
 is discovered for them. Device-list failures for ADOMs still in the monitoring
 scope remain visible as errors.

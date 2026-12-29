@@ -83,6 +83,31 @@ def support_form():
     })
 
 
+def device_groups_form():
+    """
+    Build the service state selector for full device group capacity.
+
+    Input:
+        None.
+
+    Output:
+        Dictionary form with OK as the default and WARN and CRIT as alternatives.
+
+    """
+    return Dictionary(elements={
+        'full_state': DictElement(required=True, parameter_form=SingleChoice(
+            title=Title('State when all device groups are used'),
+            help_text=Help('Applies when usage reaches or exceeds the maximum. Below the maximum the service is OK.'),
+            elements=[SingleChoiceElement(name='ok', title=Title('OK')),
+                      SingleChoiceElement(name='warn', title=Title('WARN')),
+                      SingleChoiceElement(name='crit', title=Title('CRIT'))],
+            prefill=DefaultValue('ok'))),
+    })
+
+
+rule_spec_fortimanager_device_groups = CheckParameters(
+    name='fortimanager_device_groups', title=Title('FortiManager Device Groups'),
+    topic=Topic.NETWORKING, parameter_form=device_groups_form, condition=HostCondition())
 rule_spec_fortimanager_license = CheckParameters(
     name='fortimanager_license', title=Title('FortiManager device license utilization'),
     topic=Topic.NETWORKING, parameter_form=license_form, condition=HostCondition())

@@ -40,7 +40,7 @@ def inventory_fortimanager(section):
         section: Parsed FortiManager agent data, including inventory records.
 
     Output:
-        Yields device attributes and tables grouped by ADOM and parent device.
+        Yields FortiSASE connector attributes per ADOM and device attributes and tables by parent.
 
     """
     inventory = section.get('inventory', {})
@@ -50,6 +50,8 @@ def inventory_fortimanager(section):
         if not isinstance(data, dict):
             continue
         base = ['software', 'applications', 'fortimanager', str(adom)]
+        for connector, values in data.get('fortisase', {}).items():
+            yield Attributes(path=base + ['FortiSASE', connector], inventory_attributes=values)
         for device in data.get('devices', []):
             name = device.get('name')
             if not name:
